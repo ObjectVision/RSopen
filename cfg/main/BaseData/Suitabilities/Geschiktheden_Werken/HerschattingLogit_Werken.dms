@@ -10,7 +10,8 @@
 // herschatting telt alleen bouw als ontwikkeling (Groei_T) en schat op 2017 tot 2022, met de UAI, de landgebruiksaandelen en de
 // IBIS-werklocaties van het begin van die periode (Covariaten_T) en zonder beleidsdummy's en provincies; 2022 tot 2026 is de
 // toetsperiode en 2012 tot 2017 een mogelijke tweede periode. Het model leest de herschatte coefficienten uit
-// logitcoeff_mlogit_devType_20261116.csv, met dezelfde getallen als de Vergelijking hieronder.
+// logitcoeff_mlogit_devType_20261129.csv, de schatting voor de werksectoren van pbl-nl/model-RSopen#14, met dezelfde getallen als
+// de Vergelijking hieronder; batch/Mlogit_naar_coefficienten.py zet Schatting/Rapport om in die csv.
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -43,8 +44,9 @@ container Herschatting
 		unit<uint32>        Toedeling0                                := ='/SourceData/Vastgoed/BAG/PerJaar/Y' + string(BeginJaar) + '/pand/ToedelingsMatrix_AllocDomain';
 		unit<uint32>        Toedeling1                                := ='/SourceData/Vastgoed/BAG/PerJaar/Y' + string(EindJaar) + '/pand/ToedelingsMatrix_AllocDomain';
 
-		attribute<String>   VoetMet    (/Classifications/Actor/Jobs6) := 'MakeDefined(float32(' + replace(/Classifications/Actor/Jobs6/vbo_gebruiksdoel_plus_ref, '@', 'PandX/Oppervlaktes/Footprint_perGebruiksdoel/', '#', '') + '), 0f)';
-		attribute<String>   VoetZonder (/Classifications/Actor/Jobs6) := 'MakeDefined(float32(' + replace(/Classifications/Actor/Jobs6/vbo_gebruiksdoel_plus_ref, ' + @logies#', '', '@', 'PandX/Oppervlaktes/Footprint_perGebruiksdoel/', '#', '') + '), 0f)';
+		parameter<String>   AandeelIndustrie_Expr                     := '/BaseData/StartState/PandFootprint/SplitsingIndustrieBouw/AandeelIndustrie[centroid_or_mid(PandX/geometry)[/Geography/AdminDomain]]', Descr = "Het deel van de voetafdruk van industrie en utiliteit_combi dat bij Industrie_energie hoort, van de cel onder het middelpunt van het pand (pbl-nl/model-RSopen#15).";
+		attribute<String>   VoetMet    (/Classifications/Actor/Jobs6) := 'MakeDefined(float32(' + replace(/Classifications/Actor/Jobs6/vbo_gebruiksdoel_plus_ref, '@', 'PandX/Oppervlaktes/Footprint_perGebruiksdoel/', '#', '', '%AandeelIndustrie%', AandeelIndustrie_Expr) + '), 0f)';
+		attribute<String>   VoetZonder (/Classifications/Actor/Jobs6) := 'MakeDefined(float32(' + replace(/Classifications/Actor/Jobs6/vbo_gebruiksdoel_plus_ref, ' + @logies#', '', '@', 'PandX/Oppervlaktes/Footprint_perGebruiksdoel/', '#', '', '%AandeelIndustrie%', AandeelIndustrie_Expr) + '), 0f)';
 		attribute<String>   VoetExpr   (/Classifications/Actor/Jobs6) := strcount(/Classifications/Actor/Jobs6/vbo_gebruiksdoel_plus_ref, ' + @logies#') > 0 ? 'MakeDefined(PandX/LigtInCBSVerblijfsrecreatie, FALSE) ? ' + VoetZonder + ' : ' + VoetMet : VoetMet, Descr = "De voetafdruk van een werksector in een pand, met PandX voor het pand; bij de sector met logies zonder de logies als het pand in een verblijfsrecreatiegebied van het CBS ligt.";
 
 		container           Voet0                                     := for_each_nedv(/Classifications/Actor/Jobs6/name, replace(VoetExpr, 'PandX', 'Pand0'), Pand0, float32), Descr = "Voetafdruk per werksector per pand in het beginjaar, in m2.";
@@ -163,11 +165,13 @@ container Herschatting
 	}
 
 	parameter<String>  Datum2022                          := '20220401', Descr = "De bestandsdatum van de csv met de schatting uit Ruimte voor werken (2022), waar de herschatting naast wordt gelegd.";
-	container          ReadCoefficients2022               := for_each_ne(TXLJobs6/name, 'ReadCoefficientsT(' + quote(TXLJobs6/name) + ', Datum2022, '''')'), Descr = "De coëfficiënten van de schatting uit 2022, die het model niet meer leest.";
+	attribute<String>  Naam2022                (TXLJobs6) := TXLJobs6/name == 'Logistiek_vervoer' ? 'Logistiek' : TXLJobs6/name, Descr = "De naam van de werksubsector in de csv van 2022, waar Logistiek_vervoer nog Logistiek heette.";
+	container          ReadCoefficients2022               := for_each_ne(TXLJobs6/name, 'ReadCoefficientsT(' + quote(Naam2022) + ', Datum2022, '''')'), Descr = "De coëfficiënten van de schatting uit 2022, die het model niet meer leest.";
 	Template Coef2022_T
 	{
 		parameter<String>  Sector;
-		attribute<float64> beta (Var) := ='union_data(Var, ' + AsList(Var/naam2022 == '' ? '(0d/0d)' : 'float64(ReadCoefficients2022/' + Sector + '/Result/' + Var/naam2022 + ')', ', ') + ')';
+		parameter<Bool>    InCsv2022 := ='#ReadCoefficients2022/' + Sector + '/sector_subset > 0', Descr = "Staat de sector in de csv van 2022? Industrie_energie, Bouw_installatie en Detailhandel_consumentendiensten bestaan pas sinds de herindeling van pbl-nl/model-RSopen#14 en hebben daar geen rijen.";
+		attribute<float64> beta (Var) := ='union_data(Var, ' + AsList(Var/naam2022 == '' || !InCsv2022 ? '(0d/0d)' : 'float64(ReadCoefficients2022/' + Sector + '/Result/' + Var/naam2022 + ')', ', ') + ')', Descr = "Leeg bij een term of een sector die niet in de csv van 2022 staat.";
 	}
 	container          Coef2022PerSector                  := for_each_ne(TXLJobs6/name, 'Coef2022_T(' + quote(TXLJobs6/name) + ')');
 	container          Coef2022                           := for_each_nedv(TXLJobs6/name, 'Coef2022PerSector/' + TXLJobs6/name + '/beta', Var, float64), Descr = "De coëfficiënten van de schatting uit 2022 voor de termen van Var, om de herschatting naast te leggen; bij de UAI is dat de lineaire term.";

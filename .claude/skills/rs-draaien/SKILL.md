@@ -85,7 +85,7 @@ Op 2026-09-04 blokkeerde dat de productierun drie pogingen lang: `IsRestrictief_
 Zoek voor je toetst dus eerst op welke schakelaars en namen de expressie vertakt, en draai een instantiatie per tak:
 
 ```powershell
-foreach ($sub in 'Zak_dienstverlening','Nijverheid','Logistiek','Detailhandel') {
+foreach ($sub in 'Zak_dienstverlening','Industrie_energie','Bouw_installatie','Logistiek_vervoer','Detailhandel_consumentendiensten') {
   $Item = '/VariantData/BAU/Zeef/Y2040/SectorxSubsectoren/Werken/'+$sub+'/IsBeschikbaar'
   ...
 }
