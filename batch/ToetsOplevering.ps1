@@ -32,7 +32,7 @@ param(
     # GeoDMS in zijn eigen map, en een andere -LocalData laat het script dan stoppen (ObjectVision/RSopen#911).
     [string]   $LocalData  = '',
     [string]   $Cfg        = (Join-Path (Split-Path $PSScriptRoot -Parent) 'cfg\main.dms'),
-    [string]   $Exe        = 'C:\Program Files\ObjectVision\GeoDms20.28.0.m\GeoDmsRun.exe',
+    [string]   $Exe        = 'C:\Program Files\ObjectVision\GeoDms20.30.0.m\GeoDmsRun.exe',
     [string]   $Scenario   = 'WLO_hoog',
     [string[]] $Varianten  = @('BAU','BAU2'),
     [string[]] $Zichtjaren = @(),

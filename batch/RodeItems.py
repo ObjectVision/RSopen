@@ -5,7 +5,7 @@ Gebruik:
 
 Opties:
     --cfg <pad>          de configuratie; default cfg/main.dms naast dit script
-    --versie <naam>      de GeoDMS-map, bijvoorbeeld GeoDms20.28.0.m; default de versie uit batch/RunAll.cmd
+    --versie <naam>      de GeoDMS-map, bijvoorbeeld GeoDms20.30.0.m; default de versie uit batch/RunAll.cmd
     --wortel <pad>       begin bij dit item in plaats van bij de root; mag vaker
     --zonder <pad>       sla deze tak over; mag vaker
     --max-seconden <n>   stop na zoveel seconden; default 5400
@@ -45,7 +45,7 @@ def versie_uit_runall() -> str:
     """De GeoDMS-versie die RunAll.cmd zet, zodat dit script niet op een andere versie toetst dan de runs."""
     tekst = (projdir() / "batch" / "RunAll.cmd").read_text(encoding="utf-8", errors="replace")
     m = re.search(r"^set geodmsversion=(\S+)", tekst, re.M)
-    return m.group(1) if m else "GeoDms20.28.0.m"
+    return m.group(1) if m else "GeoDms20.30.0.m"
 
 
 def plek(pad: str) -> str:
