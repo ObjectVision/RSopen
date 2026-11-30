@@ -197,7 +197,7 @@ Elke naam die erbij komt hoort ook als item in de configuratie te staan; grep he
 1. Plaats een afrondende comment: wat er is gedaan, met welke uitkomst, en wat er eventueel blijft liggen. Iemand die het issue later opzoekt moet zonder de code te openen begrijpen waarom het dicht kon.
 2. Commit de bijbehorende wijzigingen, met het issuenummer vooraan in de onderwerpregel.
 3. Sluit het issue.
-4. Werk de wiki bij als het issue de werking van het model veranderde: herschrijf de methodepagina zoals de skill rs-wiki beschrijft, en zet een nieuwe pagina ook in `_Sidebar.md` en `Home.md`. Raakt het issue de wiki niet, zeg dat dan in je rapport. Zonder deze stap loopt de wiki ongemerkt achter: in november 2026 kwam van 45 gesloten issues met code op main maar 27 op de wiki terecht.
+4. Werk de wiki bij als het issue de werking van het model veranderde: herschrijf de methodepagina zoals de skill rs-wiki beschrijft, en zet een nieuwe pagina ook in `_Sidebar.md` en `Home.md`. Raakt het issue de wiki niet, zeg dat dan in je rapport. De toets is of de pagina na het issue nog klopt met de code, niet of het issuenummer op de wiki staat: de wiki beschrijft hoe het model werkt en niet welke problemen zijn opgelost.
 
 Blijkt bij het afronden dat het issue nog niet af is, sluit het dan niet. Zeg wat er nog open staat en laat de keuze bij de gebruiker.
 
