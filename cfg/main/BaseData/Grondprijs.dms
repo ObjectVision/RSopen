@@ -17,7 +17,7 @@
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 container Grondprijs
-: Descr = "De hedonische grondprijs per m2 perceel per cel van 100 m, in euro's van het jaar van de kaart. Een cel krijgt de PC4 die onder zijn adressen het meest voorkomt, een cel zonder adres de PC4 van de dichtstbijzijnde cel met een adres, en een PC4 zonder verkopen de grondprijs van de gemeente van de cel."
+: Descr = "De hedonische grondprijs per m2 perceel per cel van 100 m, in euro's van het jaar van de kaart, per jaar als ontkoppelde tif. Een cel krijgt de PC4 die onder zijn adressen het meest voorkomt, een cel zonder adres de PC4 van de dichtstbijzijnde cel met een adres, en een PC4 zonder verkopen de grondprijs van de gemeente van de cel."
 {
 	parameter<String> Map := '%RSo_DataDir%/Omgeving/Grondprijs', Descr = "De map met per jaar en per schattingsronde (ModelParameters/Grondprijs_file_date) Hedonic_landPrice_pc4_<jaar>_<datum>.csv (pc4, n, p_m2) en Hedonic_landPrice_gemeente_<jaar>_<datum>.csv (gemeente_code, p_m2), de uitvoer van PriceIndices.";
 
@@ -69,7 +69,26 @@ container Grondprijs
 		}
 
 		attribute<PerGemeente> PerGemeente_rel (Gemeente) := rlookup(Gemeente/statcode, PerGemeente/gemeente_code), IntegrityCheck = "all(IsDefined(this))", Descr = "De regel van de gemeente in de csv; de check bewaakt dat de csv dezelfde gemeente-indeling heeft als het model.";
-		attribute<Eur_m2>      Grondprijs     (rdc_100m) := MakeDefined(PerPC4/Prijs[rlookup(PC4, PerPC4/Nr)], PerGemeente/Prijs[PerGemeente_rel][Gemeente_rel]), IntegrityCheck = "all(IsDefined(this))", Descr = "De grondprijs van de PC4 van de cel, of die van zijn gemeente als de PC4 geen eigen grondprijs heeft.";
+		attribute<Eur_m2>      Calc_Grondprijs (rdc_100m) := MakeDefined(PerPC4/Prijs[rlookup(PC4, PerPC4/Nr)], PerGemeente/Prijs[PerGemeente_rel][Gemeente_rel]), IntegrityCheck = "all(IsDefined(this))", Descr = "De grondprijs van de PC4 van de cel, of die van zijn gemeente als de PC4 geen eigen grondprijs heeft. Dit is het rekenwerk dat de ontkoppelde tif hieronder eenmalig vastlegt.";
+
+		parameter<String> FileName_Grondprijs    := '%LocalDataProjDir%/BaseData/Omgeving/Grondprijs/Grondprijs_' + Jaar + '_' + /ModelParameters/Grondprijs_file_date + '_' + /ModelParameters/StudyArea + '.tif', Descr = "Het pad zonder hash; DecoupledFile_T zet de hash erin en geeft het pad door als StorageFile.";
+		parameter<String> Fingerprint_Grondprijs :=
+			  'grondprijs_date=' + /ModelParameters/Grondprijs_file_date
+			+ ';map_year='       + Jaar
+			+ ';bag_date='       + /ModelParameters/BAG_file_date
+			+ ';bag_year='       + string(/ModelParameters/BAG_RecentYear)
+			+ ';cbs_year='       + /ModelParameters/RegioIndelingen_CBSjaar
+			+ ';grid=100m'
+			+ ';rule=671'
+			+ ';study_area='     + /ModelParameters/StudyArea
+		, Descr = "De invoeren die de tif bepalen: de schattingsronde en het jaar van de csv's, de BAG-levering en het BAG-jaar waaruit de PC4 per cel komt, de jaargang van de gemeenten, het raster, de versie
+					van de regel (de PC4 met de meeste adressen, anders die van de dichtstbijzijnde cel met een adres, en de gemeente voor een PC4 zonder grondprijs; #671) en het studiegebied.";
+		container         Decoupling_Grondprijs  := /Templates/DecoupledFile_T(FileName_Grondprijs, Fingerprint_Grondprijs, 'Write_Grondprijs');
+
+		attribute<Eur_m2> Write_Grondprijs (rdc_100m) := Calc_Grondprijs, StorageName = "=Decoupling_Grondprijs/StorageFile", StorageType = "gdalwrite.grid", Descr = "Schrijft de kaart eenmalig weg, zonder zijbestand; dat volgt via Make_Grondprijs.";
+		attribute<Eur_m2> Make_Grondprijs  (rdc_100m) := Write_Grondprijs, ExplicitSuppliers = "Decoupling_Grondprijs/Write_Fingerprint", Descr = "Maakt het bestand en daarna het zijbestand; vraag dit item en niet Write_Grondprijs.";
+		attribute<Eur_m2> Read_Grondprijs  (rdc_100m) : StorageName = "=Decoupling_Grondprijs/StorageFile", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
+		attribute<Eur_m2> Grondprijs       (rdc_100m) := = !/ModelParameters/BaseDataOntkoppeld ? 'Calc_Grondprijs' : Decoupling_Grondprijs/MayReuse ? 'Read_Grondprijs' : 'Make_Grondprijs', Descr = "De grondprijs per cel, ontkoppeld. Met een geldige fingerprint wordt de tif gelezen; anders wordt er gerekend en geschreven, inclusief het zijbestand. Vraag Decoupling_Grondprijs/Explanation op om te zien waarom een bestand wel of niet hergebruikt wordt.";
 	}
 
 	container Y2012 := Jaar_T('2012'), Descr = "Uit de verkopen van 2003 tot en met 2012.";
