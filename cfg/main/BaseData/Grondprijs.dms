@@ -17,9 +17,9 @@
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 container Grondprijs
-: Descr = "De hedonische grondprijs per m2 perceel per cel van 100 m, in euro's van het jaar van de kaart, per jaar als ontkoppelde tif. Een cel krijgt de PC4 die onder zijn adressen het meest voorkomt, een cel zonder adres de PC4 van de dichtstbijzijnde cel met een adres, en een PC4 zonder verkopen de grondprijs van de gemeente van de cel."
+: Descr = "De hedonische grondprijs per m2 perceel per cel van 100 m, in euro's van het jaar van de kaart, per jaar als ontkoppelde tif. Een cel krijgt de PC4 die onder zijn adressen het meest voorkomt, een cel zonder adres de PC4 van de dichtstbijzijnde cel met een adres, en een PC4 zonder verkopen de grondprijs van de dichtstbijzijnde cel met een eigen PC4-prijs."
 {
-	parameter<String> Map := '%RSo_DataDir%/Omgeving/Grondprijs', Descr = "De map met per jaar en per schattingsronde (ModelParameters/Grondprijs_file_date) Hedonic_landPrice_pc4_<jaar>_<datum>.csv (pc4, n, p_m2) en Hedonic_landPrice_gemeente_<jaar>_<datum>.csv (gemeente_code, p_m2), de uitvoer van PriceIndices.";
+	parameter<String> Map := '%RSo_DataDir%/Omgeving/Grondprijs', Descr = "De map met per jaar en per schattingsronde (ModelParameters/Grondprijs_file_date) Hedonic_landPrice_pc4_<jaar>_<datum>.csv (pc4, n, p_m2), de uitvoer van PriceIndices. De csv per gemeente die PriceIndices ernaast schrijft, leest het model niet.";
 
 	unit<uint32> Gemeente := /SourceData/RegioIndelingen/CBS/Gekozen/Gemeente;
 	unit<uint32> Vbo      := ='/SourceData/Vastgoed/BAG/PerJaar/Y' + string(BAG_RecentYear) + '/vbo';
@@ -36,16 +36,14 @@ container Grondprijs
 	attribute<Gemeente> Gemeente_Vlak (rdc_100m) := poly2grid(Gemeente/geometry, rdc_100m), Descr = "De gemeente waarin het middelpunt van de cel ligt.";
 
 	unit<uint64> CelMetAdres := select_with_org_rel(IsDefined(PC4_Adres) && IsDefined(Gemeente_Vlak))
-	, Descr = "De cellen met een adres en een gemeente, waarvan een cel zonder adres of zonder gemeente die overneemt."
+	, Descr = "De cellen met een adres en een gemeente, waarvan een cel zonder adres de PC4 overneemt."
 	{
 		attribute<rdc_meter> geometry     := rdc_100m/point[org_rel];
 		attribute<UInt16>    PC4          := PC4_Adres[org_rel];
-		attribute<Gemeente>  Gemeente_rel := Gemeente_Vlak[org_rel];
 	}
 
 	attribute<CelMetAdres> Dichtstbij   (rdc_100m) := connect(CelMetAdres/geometry, rdc_100m/point), Descr = "De dichtstbijzijnde cel met een adres en een gemeente.";
 	attribute<UInt16>      PC4          (rdc_100m) := MakeDefined(PC4_Adres, CelMetAdres/PC4[Dichtstbij]);
-	attribute<Gemeente>    Gemeente_rel (rdc_100m) := MakeDefined(Gemeente_Vlak, CelMetAdres/Gemeente_rel[Dichtstbij]);
 
 	Template Jaar_T
 	: Descr = "De kaart van een jaar uit de twee csv's van dat jaar."
@@ -60,16 +58,17 @@ container Grondprijs
 			attribute<UInt16> Nr    := UInt16(pc4);
 			attribute<Eur_m2> Prijs := Float32(p_m2)[Eur_m2];
 		}
-		unit<uint32> PerGemeente
-		:	StorageName     = "=Map + '/Hedonic_landPrice_gemeente_' + Jaar + '_' + /ModelParameters/Grondprijs_file_date + '.csv'"
-		,	StorageType     = "gdal.vect"
-		,	StorageReadOnly = "True"
+		attribute<Eur_m2> PrijsPC4 (rdc_100m) := PerPC4/Prijs[rlookup(PC4, PerPC4/Nr)], Descr = "De grondprijs van de PC4 van de cel, leeg als de PC4 niet in de csv staat omdat er geen verkopen waren.";
+
+		unit<uint64> CelMetPrijs := select_with_org_rel(IsDefined(PrijsPC4))
+		, Descr = "De cellen waarvan de PC4 een eigen grondprijs heeft."
 		{
-			attribute<Eur_m2> Prijs := Float32(p_m2)[Eur_m2];
+			attribute<rdc_meter> geometry := rdc_100m/point[org_rel];
+			attribute<Eur_m2>    Prijs    := PrijsPC4[org_rel];
 		}
 
-		attribute<PerGemeente> PerGemeente_rel (Gemeente) := rlookup(Gemeente/statcode, PerGemeente/gemeente_code), IntegrityCheck = "all(IsDefined(this))", Descr = "De regel van de gemeente in de csv; de check bewaakt dat de csv dezelfde gemeente-indeling heeft als het model.";
-		attribute<Eur_m2>      Calc_Grondprijs (rdc_100m) := MakeDefined(PerPC4/Prijs[rlookup(PC4, PerPC4/Nr)], PerGemeente/Prijs[PerGemeente_rel][Gemeente_rel]), IntegrityCheck = "all(IsDefined(this))", Descr = "De grondprijs van de PC4 van de cel, of die van zijn gemeente als de PC4 geen eigen grondprijs heeft. Dit is het rekenwerk dat de ontkoppelde tif hieronder eenmalig vastlegt.";
+		attribute<CelMetPrijs> Dichtstbij_MetPrijs (rdc_100m) := connect(CelMetPrijs/geometry, rdc_100m/point), Descr = "De dichtstbijzijnde cel waarvan de PC4 een eigen grondprijs heeft.";
+		attribute<Eur_m2>      Calc_Grondprijs     (rdc_100m) := MakeDefined(PrijsPC4, CelMetPrijs/Prijs[Dichtstbij_MetPrijs]), IntegrityCheck = "all(IsDefined(this))", Descr = "De grondprijs van de PC4 van de cel, of die van de dichtstbijzijnde cel met een eigen PC4-prijs als de PC4 geen verkopen had, zoals de havens van Rotterdam en Amsterdam; de gemeentewaarde zette die op een stadsprijs (#671). Dit is het rekenwerk dat de ontkoppelde tif hieronder eenmalig vastlegt.";
 
 		parameter<String> FileName_Grondprijs    := '%LocalDataProjDir%/BaseData/Omgeving/Grondprijs/Grondprijs_' + Jaar + '_' + /ModelParameters/Grondprijs_file_date + '_' + /ModelParameters/StudyArea + '.tif', Descr = "Het pad zonder hash; DecoupledFile_T zet de hash erin en geeft het pad door als StorageFile.";
 		parameter<String> Fingerprint_Grondprijs :=
@@ -79,10 +78,10 @@ container Grondprijs
 			+ ';bag_year='       + string(/ModelParameters/BAG_RecentYear)
 			+ ';cbs_year='       + /ModelParameters/RegioIndelingen_CBSjaar
 			+ ';grid=100m'
-			+ ';rule=671'
+			+ ';rule=671b'
 			+ ';study_area='     + /ModelParameters/StudyArea
-		, Descr = "De invoeren die de tif bepalen: de schattingsronde en het jaar van de csv's, de BAG-levering en het BAG-jaar waaruit de PC4 per cel komt, de jaargang van de gemeenten, het raster, de versie
-					van de regel (de PC4 met de meeste adressen, anders die van de dichtstbijzijnde cel met een adres, en de gemeente voor een PC4 zonder grondprijs; #671) en het studiegebied.";
+		, Descr = "De invoeren die de tif bepalen: de schattingsronde en het jaar van de csv, de BAG-levering en het BAG-jaar waaruit de PC4 per cel komt, de jaargang van de gemeenten, het raster, de versie
+					van de regel (de PC4 met de meeste adressen, anders die van de dichtstbijzijnde cel met een adres, en voor een PC4 zonder grondprijs die van de dichtstbijzijnde cel met een eigen PC4-prijs; #671) en het studiegebied.";
 		container         Decoupling_Grondprijs  := /Templates/DecoupledFile_T(FileName_Grondprijs, Fingerprint_Grondprijs, 'Write_Grondprijs');
 
 		attribute<Eur_m2> Write_Grondprijs (rdc_100m) := Calc_Grondprijs, StorageName = "=Decoupling_Grondprijs/StorageFile", StorageType = "gdalwrite.grid", Descr = "Schrijft de kaart eenmalig weg, zonder zijbestand; dat volgt via Make_Grondprijs.";
