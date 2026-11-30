@@ -10,13 +10,36 @@
 // tbv bepaling pandFootprint per cell voor StateBasisjaar, voor de dichtheid van pandFootprint per baan Ophalen
 // uitsmeerde footprint per gridcel per jobs6 subsector aggregeer footprint per jobs6 subsector naar allocdomain
 //
+// Onderdeel: BaseData: startstaat, vastgoed en werken
+// Herkomst: data via SourceData/RegioIndelingen, SourceData/Vastgoed/BAG; kennis en rekenregels: afleidingen in
+//   RSopen
+//
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 container PandFootprint
 : Descr = "tbv bepaling pandFootprint per cell voor StateBasisjaar, voor de dichtheid van pandFootprint per baan"
 {
+	container SplitsingIndustrieBouw
+	: Descr = "Welk deel van de voetafdruk van industriepanden en utiliteit_combi bij Industrie_energie hoort; de rest hoort bij Bouw_installatie. De BAG kent een gebruiksdoel industrie maar geen bouw, dus zonder deze verdeling krijgt een van de twee de hele voetafdruk en de ander een dichtheid van nul (pbl-nl/model-RSopen#15). Het aandeel volgt de LISA-banen van beide: op een cel met banen van Industrie_energie of Bouw_installatie hun verhouding op die cel, elders hun verhouding binnen het afstandsverval uit ModelParameters/Werken/SplitsingIndustrieBouw, en waar daarbinnen minder dan Job_Ondergrens banen zijn de landelijke verhouding. Elke lezer van de refs in Classifications/Actor/Jobs6 vult hiermee de plaatshouder %AandeelIndustrie% in."
+	{
+		attribute<Job>     Banen_Industrie_energie (AdminDomain) := SourceData/Actoren/Banen/Per_TXLJobs7_AdminDomain/Industrie_energie;
+		attribute<Job>     Banen_Bouw_installatie (AdminDomain) := SourceData/Actoren/Banen/Per_TXLJobs7_AdminDomain/Bouw_installatie;
+		attribute<Job>     Banen_Samen        (AdminDomain) := Banen_Industrie_energie + Banen_Bouw_installatie;
+
+		attribute<Job>     Omgeving_Industrie_energie (AllocDomain) := ='max_elem(potential(sum(Banen_Industrie_energie, AdminDomain/AllocDomain_rel), /Geography/Distmatrices_100m/pot'+string(ModelParameters/Werken/SplitsingIndustrieBouw/Straal)+'m/'+ModelParameters/Werken/SplitsingIndustrieBouw/Afstandsverval+'), 0[Job])', Descr = "De banen van Industrie_energie in de omgeving, naar het afstandsverval; begrensd op nul, want de potentiaal kan rond nul net negatief uitkomen.";
+		attribute<Job>     Omgeving_Bouw_installatie (AllocDomain) := ='max_elem(potential(sum(Banen_Bouw_installatie, AdminDomain/AllocDomain_rel), /Geography/Distmatrices_100m/pot'+string(ModelParameters/Werken/SplitsingIndustrieBouw/Straal)+'m/'+ModelParameters/Werken/SplitsingIndustrieBouw/Afstandsverval+'), 0[Job])', Descr = "Idem voor Bouw_installatie.";
+		attribute<Job>     Omgeving_Samen     (AllocDomain) := Omgeving_Industrie_energie + Omgeving_Bouw_installatie;
+
+		parameter<Float32> Landelijk_Aandeel                := sum(Banen_Industrie_energie)[float32] / sum(Banen_Samen)[float32], Descr = "Het aandeel van Industrie_energie in de banen van Industrie_energie en Bouw_installatie samen, landelijk.";
+		attribute<Float32> Omgeving_Aandeel   (AllocDomain) := Omgeving_Samen >= ModelParameters/Werken/Job_Ondergrens ? Omgeving_Industrie_energie[float32] / Omgeving_Samen[float32] : Landelijk_Aandeel, Descr = "Het aandeel van Industrie_energie in de omgeving, en de landelijke verhouding waar de omgeving te weinig banen van de twee heeft.";
+
+		attribute<Float32> AandeelIndustrie   (AdminDomain) := Banen_Samen > 0[Job] ? Banen_Industrie_energie[float32] / Banen_Samen[float32] : Omgeving_Aandeel[AdminDomain/AllocDomain_rel]
+		, IntegrityCheck = "all(IsDefined(this) && this >= 0f && this <= 1f)"
+		, Descr = "Het deel van de voetafdruk van industrie en utiliteit_combi op deze cel dat bij Industrie_energie hoort; een min dit deel hoort bij Bouw_installatie.";
+	}
+
 	container PerYear_AdminDomain := for_each_ne(SourceData/Vastgoed/BAG/BAG_jaren/name, 'PerYear_T('+string(SourceData/Vastgoed/BAG/BAG_jaren/jaar)+','+quote('AdminDomain')+')');
-	
+
 	Template PerYear_T
 	{
 		parameter<UInt32> Year;
@@ -27,6 +50,7 @@ container PandFootprint
 		unit<UInt32> pand_met_vbo := ='SourceData/Vastgoed/BAG/PerJaar/Y'+string(Year)+'/pand/met_vbo'
 		{
 			attribute<SourceData/RegioIndelingen/NVM> nvm_rel := point_in_polygon(centroid_or_mid(geometry), SourceData/RegioIndelingen/NVM/geometry);
+			attribute<Float32> AandeelIndustrie := /BaseData/StartState/PandFootprint/SplitsingIndustrieBouw/AandeelIndustrie[centroid_or_mid(geometry)[AdminDomain]], Descr = "Het deel van de voetafdruk van industrie en utiliteit_combi in dit pand dat bij Industrie_energie hoort, van de cel onder het middelpunt van het pand.";
 			container PerGebruiksdoel_corr := for_each_ne(Classifications/Vastgoed/vbo_gebruiksdoel_plus/name, 'PerGebruiksdoel_T('+quote(Classifications/Vastgoed/vbo_gebruiksdoel_plus/name)+')');
 			
 			container Footprint_perJobs6_AllocDomain :=
@@ -45,7 +69,7 @@ container PandFootprint
 			container Footprint_perJobs6_AdminDomain :=
 				for_each_nedv(
 					Actor/Jobs6/name
-					, 'min_elem('+replace(Actor/Jobs6/vbo_gebruiksdoel_plus_ref, '@', 'PerGebruiksdoel_corr/','#', '/Footprint_per_AdminDomain')+', domain/NrMeter2PerCell[m2PandFootprint])'
+					, 'min_elem('+replace(Actor/Jobs6/vbo_gebruiksdoel_plus_ref, '@', 'PerGebruiksdoel_corr/','#', '/Footprint_per_AdminDomain', '%AandeelIndustrie%', '/BaseData/StartState/PandFootprint/SplitsingIndustrieBouw/AandeelIndustrie')+', domain/NrMeter2PerCell[m2PandFootprint])'
 					, domain
 					, m2PandFootprint
 				), Descr = "Ophalen uitsmeerde footprint per admin domain per jobs6 subsector"
@@ -58,7 +82,7 @@ container PandFootprint
 			container vboopp_perJobs6_AdminDomain :=
 				for_each_nedv(
 					Actor/Jobs6/name
-					, replace(Actor/Jobs6/vbo_gebruiksdoel_plus_ref, '@', 'PerGebruiksdoel_corr/','#', '/opp_Per_AdminDomain')
+					, replace(Actor/Jobs6/vbo_gebruiksdoel_plus_ref, '@', 'PerGebruiksdoel_corr/','#', '/opp_Per_AdminDomain', '%AandeelIndustrie%', '/BaseData/StartState/PandFootprint/SplitsingIndustrieBouw/AandeelIndustrie')
 					, domain
 					, meter2
 				), Descr = "Ophalen uitgesmeerde vbo opp per admin domain per jobs6 subsector"
@@ -84,7 +108,7 @@ container PandFootprint
 			container Opp_perJobs6 :=
 				for_each_nedv(
 					Actor/Jobs6/name
-					, replace(Actor/Jobs6/vbo_gebruiksdoel_plus_ref, '@', 'PerGebruiksdoel_corr/','#', '/opp_Per_AdminDomain')
+					, replace(Actor/Jobs6/vbo_gebruiksdoel_plus_ref, '@', 'PerGebruiksdoel_corr/','#', '/opp_Per_AdminDomain', '%AandeelIndustrie%', '/BaseData/StartState/PandFootprint/SplitsingIndustrieBouw/AandeelIndustrie')
 					, domain
 					, meter2
 				), Descr = "wordt gebruikt voor indicatoren/overstromingsschade"
@@ -95,7 +119,7 @@ container PandFootprint
 			container Opp_perJobs6_perPand :=
 				for_each_nedv(
 					Actor/Jobs6/name
-					, replace(Actor/Jobs6/vbo_gebruiksdoel_plus_ref, '@', 'PerGebruiksdoel_corr/','#', '/opp')
+					, replace(Actor/Jobs6/vbo_gebruiksdoel_plus_ref, '@', 'PerGebruiksdoel_corr/','#', '/opp', '%AandeelIndustrie%', 'pand_met_vbo/AandeelIndustrie')
 					, pand_met_vbo
 					, meter2
 				), Descr = "Ophalen vbo opp per pand per jobs6 subsector";
@@ -103,7 +127,7 @@ container PandFootprint
 			container CountObj_perJobs6 :=
 				for_each_nedv(
 					Actor/Jobs6/name
-					, replace(Actor/Jobs6/vbo_gebruiksdoel_plus_ref, '@', 'PerGebruiksdoel_corr/','#', '/count_Per_AdminDomain')
+					, replace(Actor/Jobs6/vbo_gebruiksdoel_plus_ref, '@', 'PerGebruiksdoel_corr/','#', '/count_Per_AdminDomain', '%AandeelIndustrie%', '/BaseData/StartState/PandFootprint/SplitsingIndustrieBouw/AandeelIndustrie')
 					, domain
 					, float32
 				), Descr = "Ophalen aantal uitgesmeerde vbo objecten per admin domain per jobs6 subsector"

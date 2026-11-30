@@ -12,8 +12,8 @@ Wat de dichtheid van werken is. Een cel die werken krijgt, krijgt het aantal ban
 hectare van zijn blok (Result) maal de banen per vierkante meter voetafdruk van de subsector. Result is het hoogste van de
 gemiddelde voetafdruk per hectare van het blok zelf en van de blokken van dezelfde CBS-klasse in buurt, wijk, gemeente,
 NVM-regio, COROP en provincie, maal de dichtheidsfactor, uitgesmeerd over 2 km. Subsectoren met dezelfde CBS-klasse delen
-die dichtheid: bedrijfsterreinen (nijverheid, logistiek, zakelijke dienstverlening), detailhandel en horeca (detailhandel,
-overige consumentendiensten) en voorzieningen (overheid en kwartaire diensten). Anders dan bij wonen is dit geen
+die dichtheid: bedrijfsterreinen (Industrie_energie, Bouw_installatie, Logistiek_vervoer, Zak_dienstverlening), detailhandel
+en horeca (Detailhandel_consumentendiensten) en voorzieningen (Overheid_kw_diensten). Anders dan bij wonen is dit geen
 bovengrens naast een keuze uit pakketten: het is de dichtheid waarop gebouwd wordt. Ligt de echte nieuwbouw dichter, dan
 neemt het model voor dezelfde banen meer grond.
 
@@ -60,8 +60,8 @@ import numpy as np
 import rasterio
 
 KLASSEN = {
-    'bedrijfsterreinen': ['Nijverheid', 'Logistiek', 'Zak_dienstverlening'],
-    'detailhandel_horeca': ['Detailhandel', 'Ov_consumentendiensten'],
+    'bedrijfsterreinen': ['Industrie_energie', 'Bouw_installatie', 'Logistiek_vervoer', 'Zak_dienstverlening'],
+    'detailhandel_horeca': ['Detailhandel_consumentendiensten'],
     'voorzieningen': ['Overheid_kw_diensten'],
 }
 MIN_NIEUW = 250.0      # m2 nieuwe voetafdruk in een blok van een hectare

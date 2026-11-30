@@ -12,6 +12,10 @@
 // in bestaand gebied. Eenheid is job, maar Impliciet aantal jobs per cell. Dus dichtheid. uitkomst in job/m2,
 // factor gaat over groei m2/job. Src=job/m2
 //
+// Onderdeel: Allocatie
+// Herkomst: data via PrivData/TrendBasisjaar; kennis en rekenregels: discrete allocatie in GeoDMS (Object
+//   Vision); modellen genoemd: PriceIndices (hedonisch prijsmodel)
+//
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 Template Zichtjaar_T
@@ -40,13 +44,15 @@ Template Zichtjaar_T
 
 		attribute<bool>    WordtGesloopt   (CompactedAdminDomain) := ='/VariantData/'+variant_name+'/Sloop/Totaal', Descr = "Wijkt de bestaande bebouwing in deze cel? Een verwijzing en geen eigen som: de vraag wordt beantwoord in VariantData/<variant>/Sloop, waar ook staat hoe sloop zich verhoudt tot opleggen en tot op slot zetten. Hier stond dezelfde expressie los opgeschreven, naast een tweede kopie in Templates/Indicatoren, en de twee heetten net niet hetzelfde.";
 		attribute<Bool>    DoorAllocatieGegeven (CompactedAdminDomain) := MakeDefined(StateVoorAllocatie0/Landgebruik/JaarVerandering, 0[Yr]) > UInt16(/ModelParameters/Model_StartYear)[Yr], Descr = "Draagt de cel een label dat de allocatie zelf gaf? Een label uit de startstand heeft het basisjaar als jaar van verandering, een label van de allocatie het zichtjaar waarin het gegeven is.";
-		attribute<Bool>    IsNijverheid    (CompactedAdminDomain) := StateVoorAllocatie0/SubSector_rel == /Classifications/Actor/Sector/xSubsector/v/Werken_Nijverheid && DoorAllocatieGegeven;
-		attribute<Bool>    IsLogistiek     (CompactedAdminDomain) := StateVoorAllocatie0/SubSector_rel == /Classifications/Actor/Sector/xSubsector/v/Werken_Logistiek && DoorAllocatieGegeven;
-		container          BufferNijverheid                       := /Templates/Allocatie/Buffer_gridcel_T(IsNijverheid, /ModelParameters/Wonen/MilieuCat/Buffer_rond_Nijverheid[float64]);
-		container          BufferLogistiek                        := /Templates/Allocatie/Buffer_gridcel_T(IsLogistiek, /ModelParameters/Wonen/MilieuCat/Buffer_rond_Logistiek[float64]);
+		attribute<Bool>    IsIndustrie_energie (CompactedAdminDomain) := StateVoorAllocatie0/SubSector_rel == /Classifications/Actor/Sector/xSubsector/v/Werken_Industrie_energie && DoorAllocatieGegeven;
+		attribute<Bool>    IsBouw_installatie (CompactedAdminDomain) := StateVoorAllocatie0/SubSector_rel == /Classifications/Actor/Sector/xSubsector/v/Werken_Bouw_installatie && DoorAllocatieGegeven;
+		attribute<Bool>    IsLogistiek_vervoer (CompactedAdminDomain) := StateVoorAllocatie0/SubSector_rel == /Classifications/Actor/Sector/xSubsector/v/Werken_Logistiek_vervoer && DoorAllocatieGegeven;
+		container          BufferIndustrie_energie                := /Templates/Allocatie/Buffer_gridcel_T(IsIndustrie_energie, /ModelParameters/Wonen/MilieuCat/Buffer_rond_Industrie_energie[float64]);
+		container          BufferBouw_installatie                 := /Templates/Allocatie/Buffer_gridcel_T(IsBouw_installatie, /ModelParameters/Wonen/MilieuCat/Buffer_rond_Bouw_installatie[float64]);
+		container          BufferLogistiek_vervoer                := /Templates/Allocatie/Buffer_gridcel_T(IsLogistiek_vervoer, /ModelParameters/Wonen/MilieuCat/Buffer_rond_Logistiek_vervoer[float64]);
 		attribute<Bool>    KanWonenTerug   (CompactedAdminDomain) := = 'ThisVariantData/Zeef/' + name + '/Wonen/Beschikbaar'
-		                                                             + (ModelParameters/SectorAllocRegio/Uq_Sectors/HasWerkenSector ? ' && !BufferNijverheid/proximity_res && !BufferLogistiek/proximity_res' : '')
-		, Descr = "Mag er na de sloop weer wonen komen? De zeef van wonen laat de cel toe voor minstens een pakket, en de cel ligt niet in de buffer rond nijverheid of logistiek die de allocatie zelf heeft gegeven, dezelfde buffer die de allocatie van wonen in elke stap oplegt (SectorAllocRegio_T/RestrictiesVoorSectorenAlsGevolgVanVervuilendWerken).";
+		                                                             + (ModelParameters/SectorAllocRegio/Uq_Sectors/HasWerkenSector ? ' && !BufferIndustrie_energie/proximity_res && !BufferBouw_installatie/proximity_res && !BufferLogistiek_vervoer/proximity_res' : '')
+		, Descr = "Mag er na de sloop weer wonen komen? De zeef van wonen laat de cel toe voor minstens een pakket, en de cel ligt niet in de buffer rond industrie, bouw of logistiek die de allocatie zelf heeft gegeven, dezelfde buffer die de allocatie van wonen in elke stap oplegt (SectorAllocRegio_T/RestrictiesVoorSectorenAlsGevolgVanVervuilendWerken).";
 		attribute<Float32> StandVoorHerontwikkeling  (WonenRegio) := ='add(' + asList('sum(StateVoorAllocatie0/Wonen/' + WP2xVSSH/name + ', WonenRegio/Per_CompactedAdminDomain)', ',') + ')', Descr = "De woningvoorraad per regio van wonen aan het begin van het zichtjaar, voordat de herontwikkeling iets sloopt.";
 		attribute<Bool>    RegioHeeftVraag (CompactedAdminDomain) := MakeDefined(RestClaims/Wonen/Totaal_Claim[WonenRegio/Per_CompactedAdminDomain] > StandVoorHerontwikkeling[WonenRegio/Per_CompactedAdminDomain], FALSE), Descr = "Haalt de regio van wonen van de cel zijn claim voor wonen nog niet? Verdichtende sloop-nieuwbouw voegt woningen toe en vraagt dus vraag. In een regio die zijn claim al haalt gaat geen perceel plat, want de allocatie zou er niets terugbouwen; na 2060, als de claims stilstaan, blijft zo'n regio constant (#869).";
 		attribute<Bool>    Herontwikkeling (CompactedAdminDomain) := = ModelParameters/SectorAllocRegio/Uq_Sectors/HasWonenSector
@@ -77,10 +83,11 @@ Template Zichtjaar_T
 		}
 		
 		container Werkdichtheid
-		: Descr = "De aanpassing van de werkdichtheid in de bestaande cellen voordat werken alloceert (#784): de banen per cel gedeeld door 1 plus de groeifactor van het ruimtebeslag per baan maal Impl/AantalJarenWerkGroeiAanpassing. Wat de aanpassing
-					toevoegt, wordt per regio van werken begrensd op het tekort vlak voor de aanpassing, de claim min de banen na de BAG-nieuwbouw (#922), want banen gaan in het model niet weg en zonder die
-					begrenzing kwam de stand boven de claim waar die minder groeit dan de aanpassing. Wat de aanpassing weghaalt, blijft onbegrensd. De claim van de verzorgende subsectoren volgt de woningen,
-					en die van dit zichtjaar zijn op dit moment nog niet gealloceerd; daarom begrenst dit op de claim met de woningen van voor de allocatie (Werken_VoorAllocatie in de claims)."
+		: Descr = "De aanpassing van de werkdichtheid in de bestaande cellen voordat werken alloceert (#784): per jaar sinds het vorige zichtjaar de banen per cel met een werkvoetafdruk maal 1 min Verlies plus Opvang maal de groei
+					per jaar van de claim van de subsector in de regio van werken (Impl/RegelWerkdichtheid, #926). Wat de aanpassing toevoegt, wordt per regio van werken begrensd op het tekort vlak voor de
+					aanpassing, de claim min de banen na de BAG-nieuwbouw (#922); banen vertrekken alleen waar de claim daalt (Vertrek). Wat de aanpassing weghaalt, blijft onbegrensd. De woningen van dit zichtjaar
+					zijn op dit moment nog niet gealloceerd; daarom rekent dit met de claim met de woningen van voor de allocatie (Werken_VoorAllocatie in de claims), en voor een verzorgende subsector die de
+					woningen volgt met de landelijke groei van zijn claim (Claim)."
 		{
 			container VoorAanpassing :=
 				for_each_nedv(
@@ -91,13 +98,39 @@ Template Zichtjaar_T
 					, CompactedAdminDomain
 					, job
 				), Descr = "De banen per cel na de BAG-nieuwbouw en voor de aanpassing; in het eerste zichtjaar zonder de cellen uit WordtGesloopt.";
+			container GroeiNL :=
+				for_each_nedv(
+					Jobs6/name
+					, 'exp(log(float32(sum(ThisVariantData/Claims/'+Scenario_name+'/Zichtjaren/'+Context/ThisZichtjaar_name+'/AllocRegios/NL/Werken/'+Jobs6/name+')) / float32(sum('
+						+ (Impl/IsEersteZichtjaar
+							? 'ThisVariantData/Claims/'+Scenario_name+'/Zichtjaren/'+Context/ThisZichtjaar_name+'/AllocRegios/NL/Werken_Basisjaar/'+Jobs6/name
+							: 'ThisVariantData/Claims/'+Scenario_name+'/Zichtjaren/'+Impl/PrevZichtjaar_name+'/AllocRegios/NL/Werken/'+Jobs6/name)
+						+ '))) / Impl/RegelWerkdichtheid/Jaren) - 1f'
+					, void
+					, Float32
+				), Descr = "De groei per jaar van de landelijke claim sinds het vorige zichtjaar, in het eerste zichtjaar sinds het basisjaar.";
+			container Groei :=
+				for_each_nedv(
+					Jobs6/name
+					, 'Vertrek/ClaimVorig/'+Jobs6/name+' > 0[Job] ? (Claim/'+Jobs6/name+' - AanHuis/'+Jobs6/name+' > 0[Job] ? exp(log(float32(Claim/'+Jobs6/name+' - AanHuis/'+Jobs6/name+') / float32(Vertrek/ClaimVorig/'+Jobs6/name+')) / Impl/RegelWerkdichtheid/Jaren) - 1f : -1f) : 0f'
+					, WerkenRegio
+					, Float32
+				), Descr = "De groei per jaar van de claim zonder de banen aan huis per regio van werken sinds het vorige zichtjaar (Vertrek/ClaimVorig), als fractie; nul waar er toen geen claim was. Zonder de banen aan huis, want Opvang is geschat op de groei in werkpanden.";
+			container Factor :=
+				for_each_nedv(
+					Jobs6/name
+					, 'exp(Impl/RegelWerkdichtheid/Jaren * log(1f - Impl/RegelWerkdichtheid/Verlies/'+Jobs6/name+' + Impl/RegelWerkdichtheid/Opvang * Groei/'+Jobs6/name+'))'
+					, WerkenRegio
+					, Float32
+				), Descr = "De verandering van de banen in een bestaande cel sinds het vorige zichtjaar: 1 min Verlies plus Opvang maal Groei, tot de macht het aantal jaren.";
+			attribute<Bool> IsWerkcel (CompactedAdminDomain) := ='MakeDefined(add('+AsItemList('StateVoorAllocatie0/PandFootprint/'+Jobs6/name)+') > 0[m2PandFootprint], FALSE)', Descr = "Heeft de cel een werkvoetafdruk? Alleen daar geldt de regel; de banen aan huis in een woning blijven staan, want hun groei komt via Impl/BanenAanHuis (pbl-nl/model-RSopen#14).";
 			container Aangepast :=
 				for_each_nedv(
 					Jobs6/name
-					, 'MakeDefined(VoorAanpassing/'+Jobs6/name+' / (1f + (VariantParameters/VariantK/GroeiFootprintPerBaan_'+Jobs6/name+'[VariantParameters/VariantK/V/'+Variant_name+'] * Impl/AantalJarenWerkGroeiAanpassing)), 0[Job])'
+					, 'MakeDefined(VoorAanpassing/'+Jobs6/name+' * (IsWerkcel ? MakeDefined(Factor/'+Jobs6/name+'[WerkenRegio/Per_CompactedAdminDomain], exp(Impl/RegelWerkdichtheid/Jaren * log(1f - Impl/RegelWerkdichtheid/Verlies/'+Jobs6/name+'))) : 1f), 0[Job])'
 					, CompactedAdminDomain
 					, job
-				), Descr = "De banen per cel na de aanpassing, nog zonder begrenzing.";
+				), Descr = "De banen per cel na de aanpassing, nog zonder begrenzing; een cel zonder werkvoetafdruk blijft gelijk en een cel buiten de regio's van werken rekent met nul groei.";
 			container Erbij :=
 				for_each_nedv(
 					Jobs6/name
@@ -108,10 +141,13 @@ Template Zichtjaar_T
 			container Claim :=
 				for_each_nedv(
 					Jobs6/name
-					, replace('ThisVariantData/Claims/'+Scenario_name+'/Zichtjaren/@Z@/AllocRegios/'+/ModelParameters/SectorAllocRegio/WerkenEersteAllocRegio_name+'/Werken_VoorAllocatie/'+Jobs6/name, '@Z@', Context/ThisZichtjaar_name)
+					, Jobs6/IsVerzorgend && lowercase(/ModelParameters/ClaimBasisjaar/VerdelingVerzorgend) == 'woningen'
+						? 'Vertrek/ClaimVorig/'+Jobs6/name+' * exp(Impl/RegelWerkdichtheid/Jaren * log(1f + GroeiNL/'+Jobs6/name+'))'
+						: replace('ThisVariantData/Claims/'+Scenario_name+'/Zichtjaren/@Z@/AllocRegios/'+/ModelParameters/SectorAllocRegio/WerkenEersteAllocRegio_name+'/Werken_VoorAllocatie/'+Jobs6/name, '@Z@', Context/ThisZichtjaar_name)
 					, WerkenRegio
 					, job
-				), Descr = "De banenclaim per regio van werken, met de woningen van voor de allocatie van dit zichtjaar.";
+				), Descr = "De banenclaim per regio van werken voor de allocatie van dit zichtjaar. Een verzorgende subsector die de woningen volgt, krijgt de claim van het vorige zichtjaar maal de landelijke
+						groei (GroeiNL), want zijn claim met de woningen van voor de allocatie groeit te weinig zolang de woningen van dit zichtjaar niet gealloceerd zijn.";
 			container Tekort :=
 				for_each_nedv(
 					Jobs6/name
@@ -119,13 +155,82 @@ Template Zichtjaar_T
 					, WerkenRegio
 					, job
 				), Descr = "De claim min de banen voor de aanpassing, per regio van werken en nooit negatief.";
+			container AanHuis :=
+				for_each_nedv(
+					Jobs6/name
+					, 'min_elem(MakeDefined(/ModelParameters/Werken/AanHuis/'+Jobs6/name+' * max_elem(Claim/'+Jobs6/name+' - Vertrek/ClaimVorig/'+Jobs6/name+', 0[Job]), 0[Job]), Tekort/'+Jobs6/name+')'
+					, WerkenRegio
+					, job
+				), Descr = "De banen aan huis per regio van werken: het deel uit ModelParameters/Werken/AanHuis van de groei van de claim sinds het vorige zichtjaar, nul bij een dalende claim en hooguit het
+						tekort. Impl/BanenAanHuis zet ze bij de woningen voordat werken alloceert.";
 			container Deel :=
 				for_each_nedv(
 					Jobs6/name
-					, 'MakeDefined(min_elem(float32(Tekort/'+Jobs6/name+') / float32(sum(Erbij/'+Jobs6/name+', WerkenRegio/Per_CompactedAdminDomain)), 1f), 1f)'
+					, 'MakeDefined(min_elem(float32(Tekort/'+Jobs6/name+' - AanHuis/'+Jobs6/name+') / float32(sum(Erbij/'+Jobs6/name+', WerkenRegio/Per_CompactedAdminDomain)), 1f), 1f)'
 					, WerkenRegio
 					, Float32
-				), Descr = "Het deel van wat de aanpassing in de regio toevoegt dat binnen het tekort past, hooguit 1; ook 1 waar de aanpassing niets toevoegt.";
+				), Descr = "Het deel van wat de aanpassing in de regio toevoegt dat binnen het tekort zonder de banen aan huis past, hooguit 1; ook 1 waar de aanpassing niets toevoegt.";
+			container Begrensd :=
+				for_each_nedv(
+					Jobs6/name
+					, 'Aangepast/'+Jobs6/name+' - (1f - MakeDefined(Deel/'+Jobs6/name+'[WerkenRegio/Per_CompactedAdminDomain], 1f)) * Erbij/'+Jobs6/name
+					, CompactedAdminDomain
+					, job
+				), Descr = "De banen per cel na de aanpassing, met wat die toevoegt begrensd op het tekort van de regio. Een cel buiten de regio's van werken houdt de aanpassing zonder begrenzing.";
+		}
+
+		container Vertrek
+		: Descr = "Het vertrek van banen uit de bestaande cellen voordat werken alloceert (pbl-nl/model-RSopen#14). Waar de banen van een subsector in een regio van werken na de aanpassing van de
+					werkdichtheid boven de claim uitkomen, gaat het verschil weg, maar hooguit zoveel als de claim sinds het vorige zichtjaar daalt, en in het eerste zichtjaar sinds het basisjaar; zo
+					vertrekken banen alleen waar de claim daalt, en verliest een regio die een grovere regel boven haar claim heeft gevuld die banen pas als haar eigen claim daalt. Het vertrek wordt
+					over de cellen van de regio verdeeld naar hun banen maal de factor uit ModelParameters/Werken/Vertrek, die hangt af van de banen van de subsector in de cel van 100 m en de ligging
+					op of buiten een IBIS-werklocatie. De pandvoetafdruk blijft staan."
+		{
+			container ClaimVorig :=
+				for_each_nedv(
+					Jobs6/name
+					, Impl/IsEersteZichtjaar
+						? replace('ThisVariantData/Claims/'+Scenario_name+'/Zichtjaren/@Z@/AllocRegios/'+/ModelParameters/SectorAllocRegio/WerkenEersteAllocRegio_name+'/Werken_Basisjaar/'+Jobs6/name, '@Z@', Context/ThisZichtjaar_name)
+						: replace('ThisVariantData/Claims/'+Scenario_name+'/Zichtjaren/@Z@/AllocRegios/'+/ModelParameters/SectorAllocRegio/WerkenEersteAllocRegio_name+'/Werken/'+Jobs6/name, '@Z@', Impl/PrevZichtjaar_name)
+					, WerkenRegio
+					, job
+				), Descr = "De banenclaim per regio van werken waartegen de daling telt: in het eerste zichtjaar die van het basisjaar met hetzelfde anker (Werken_Basisjaar), daarna die waarop het vorige zichtjaar alloceerde zoals de indicatoren hem lezen, in de ontkoppelde stand met de woningen uit het bestand.";
+			container Weg :=
+				for_each_nedv(
+					Jobs6/name
+					, 'min_elem(max_elem(sum(Werkdichtheid/Begrensd/'+Jobs6/name+', WerkenRegio/Per_CompactedAdminDomain) - MakeDefined(Werkdichtheid/Claim/'+Jobs6/name+', 0[Job]), 0[Job]), max_elem(MakeDefined(ClaimVorig/'+Jobs6/name+' - Werkdichtheid/Claim/'+Jobs6/name+', 0[Job]), 0[Job]))'
+					, WerkenRegio
+					, job
+				), Descr = "De banen die per regio van werken vertrekken: wat na de aanpassing van de werkdichtheid boven de claim uitkomt, hooguit de daling van de claim ten opzichte van ClaimVorig.";
+			attribute<Bool> OpIBIS (CompactedAllocDomain) := IsDefined(/BaseData/Grondgebruik/IBIS/Result/Per_AllocDomain[CompactedAllocDomain/AllocDomain_rel]), Descr = "Ligt het middelpunt van de cel van 100 m op een IBIS-werklocatie.";
+			container Klasse_rel :=
+				for_each_nedv(
+					Jobs6/name
+					, 'classify(sum(Werkdichtheid/Begrensd/'+Jobs6/name+', CompactedAdminDomain/CompactedAllocDomain_rel)[float32], /ModelParameters/Werken/Vertrek/Klasse/Ondergrens)'
+					, CompactedAllocDomain
+					, /ModelParameters/Werken/Vertrek/Klasse
+				), Descr = "De klasse van de banen van de subsector in de cel van 100 m.";
+			container Factor :=
+				for_each_nedv(
+					Jobs6/name
+					, 'MakeDefined(OpIBIS ? /ModelParameters/Werken/Vertrek/Factor/'+Jobs6/name+'/Op[Klasse_rel/'+Jobs6/name+'] : /ModelParameters/Werken/Vertrek/Factor/'+Jobs6/name+'/Buiten[Klasse_rel/'+Jobs6/name+'], 1f)'
+					, CompactedAllocDomain
+					, Float32
+				), Descr = "De factor op de vertrekkans per cel van 100 m, naar de klasse en de ligging.";
+			container Gewicht :=
+				for_each_nedv(
+					Jobs6/name
+					, 'Werkdichtheid/Begrensd/'+Jobs6/name+'[float32] * Factor/'+Jobs6/name+'[CompactedAdminDomain/CompactedAllocDomain_rel]'
+					, CompactedAdminDomain
+					, Float32
+				), Descr = "Het gewicht van de cel bij de verdeling van het vertrek: de banen maal de factor.";
+			container Eraf :=
+				for_each_nedv(
+					Jobs6/name
+					, 'min_elem(Werkdichtheid/Begrensd/'+Jobs6/name+', MakeDefined(Weg/'+Jobs6/name+'[WerkenRegio/Per_CompactedAdminDomain] * (Gewicht/'+Jobs6/name+' / sum(Gewicht/'+Jobs6/name+', WerkenRegio/Per_CompactedAdminDomain)[WerkenRegio/Per_CompactedAdminDomain]), 0[Job]))'
+					, CompactedAdminDomain
+					, job
+				), Descr = "De banen die per cel vertrekken, hooguit de banen in de cel; waar een cel minder heeft dan haar deel, vertrekt in de regio iets minder dan Weg.";
 		}
 
 		container          Werken0                                :=
@@ -133,10 +238,10 @@ Template Zichtjaar_T
 				Jobs6/name
 				, NOT(ModelParameters/SectorAllocRegio/Uq_Sectors/HasWerkenSector) //om te kunnen rekenen zonder werken als sectorAllocRegio
 					? 'const(0[Job], CompactedAdminDomain)'
-					: 'Werkdichtheid/Aangepast/'+Jobs6/name+' - (1f - MakeDefined(Werkdichtheid/Deel/'+Jobs6/name+'[WerkenRegio/Per_CompactedAdminDomain], 1f)) * Werkdichtheid/Erbij/'+Jobs6/name
+					: 'Werkdichtheid/Begrensd/'+Jobs6/name+' - Vertrek/Eraf/'+Jobs6/name
 				, CompactedAdminDomain
 				, job
-			), Descr = "De banen per bestaande cel waarmee werken dit zichtjaar de allocatie in gaat: na de aanpassing van de werkdichtheid, met wat die toevoegt begrensd op het tekort van de regio (Werkdichtheid, #922). Een cel buiten de regio's van werken houdt de aanpassing zonder begrenzing.";
+			), Descr = "De banen per bestaande cel waarmee werken dit zichtjaar de allocatie in gaat: na de aanpassing van de werkdichtheid, met wat die toevoegt begrensd op het tekort van de regio (Werkdichtheid, #922), en zonder de banen die vertrekken waar de claim daalt (Vertrek, pbl-nl/model-RSopen#14).";
 		
 		container Werken := Werken0, Descr = "uitkomst in job/m2, factor gaat over groei m2/job. Src=job/m2"
 		{
@@ -328,9 +433,7 @@ Template Zichtjaar_T
 					ervan af en een voorwaarde die eerst gerekend moet worden maakt het uitklappen van de treeview in de GUI even duur als een run (dezelfde reden dat het dynamische stopcriterium in Iter_T
 					uitstaat).";
 		
-		parameter<Jaar>   AantalJarenWerkGroeiAanpassing := Zichtjaar_value > ModelParameters/Werken/Groeifactor/JaarVanafWaarGeenWerkdichtheidMeerAangepastWordt
-		                                                    ? 0[jaar]
-		                                                    : ModelParameters/Werken/Groeifactor/Groeifactor_WanneerToepassen * (Zichtjaar_value - rjoin(lowercase(name), lowercase(Time/Zichtjaar/name), Time/Zichtjaar/PrevYearRange_rel))[Jaar];
+		container         RegelWerkdichtheid             := = 'ThisVariantData/Density/Impl/PerZichtjaar_AllocDomain/'+Context/ThisZichtjaar_name+'/Werkdichtheid', Descr = "De parameters van de regel voor de banen in bestaande werkcellen voor deze variant en dit zichtjaar, uit Templates/Densities/DichtheidZichtjaar_T (#926).";
 	
 		container ReadStand_UNCHECKED :=
 			for_each_ndvna(
@@ -759,6 +862,48 @@ Template Zichtjaar_T
 			{
 				attribute<Woning> Woningen (Gemeente);
 				attribute<UInt32> gem_nr   (Gemeente);
+			}
+		}
+
+		container BanenAanHuis
+		: Descr = "De banen aan huis van dit zichtjaar (ModelParameters/Werken/AanHuis, pbl-nl/model-RSopen#14): per regio van werken StateVoorAllocatie/Werkdichtheid/AanHuis, min wat de woonallocatie al aan
+					banen in de regio meebracht (de verzorgende banen van #710), verdeeld over alle woningen in de regio na de woonallocatie van de eerste sequentie. State is de stand waarmee de eerste
+					werkregel van de eerste sequentie begint; Sequence_T geeft hem door. Zo rekent de restclaim van werken deze banen mee en krijgen ze geen bedrijfsgrond."
+		{
+			parameter<String> Vorige := /ModelParameters/SectorAllocRegio/PrevState[first(/ModelParameters/SectorAllocRegio/WerkenAllocRegio/org_rel)], Descr = "De stand voor de eerste werkregel in de tabel: die na de regel ervoor, de laatste woonregel.";
+			container StateNaWonen := = Vorige == 'StateVoorAllocatie' ? 'StateVoorAllocatie' : 'Sequences/Seq_0/SectorAllocRegios/'+Vorige;
+			attribute<Float32> Woningen      (CompactedAdminDomain) := ='float32(add('+AsList('StateNaWonen/Wonen/'+WP2xVSSH/name, ',')+'))', Descr = "De woningen per cel na de woonallocatie.";
+			attribute<Float32> WoningenRegio (WerkenRegio)          := sum(Woningen, WerkenRegio/Per_CompactedAdminDomain);
+			container Toename :=
+				for_each_nedv(
+					Jobs6/name
+					, 'max_elem(sum(StateNaWonen/Werken/'+Jobs6/name+', WerkenRegio/Per_CompactedAdminDomain) - sum(StateVoorAllocatie/Werken/'+Jobs6/name+', WerkenRegio/Per_CompactedAdminDomain), 0[Job])'
+					, WerkenRegio
+					, job
+				), Descr = "De banen die de woonallocatie per regio van werken meebracht, de verzorgende banen bij nieuwe woonwijken (#710); nul voor de andere subsectoren.";
+			container Regio :=
+				for_each_nedv(
+					Jobs6/name
+					, 'max_elem(MakeDefined(StateVoorAllocatie/Werkdichtheid/AanHuis/'+Jobs6/name+', 0[Job]) - Toename/'+Jobs6/name+', 0[Job])'
+					, WerkenRegio
+					, job
+				), Descr = "De banen aan huis per regio van werken die hier nog bijkomen.";
+			container PerCel :=
+				for_each_nedv(
+					Jobs6/name
+					, 'MakeDefined(Regio/'+Jobs6/name+'[WerkenRegio/Per_CompactedAdminDomain] * (Woningen / WoningenRegio[WerkenRegio/Per_CompactedAdminDomain]), 0[Job])'
+					, CompactedAdminDomain
+					, job
+				), Descr = "De banen aan huis per cel, naar het aantal woningen; nul in een cel buiten de regio's van werken of zonder woningen.";
+			container State := StateNaWonen
+			{
+				container Werken :=
+					for_each_nedv(
+						Jobs6/name
+						, 'StateNaWonen/Werken/'+Jobs6/name+' + PerCel/'+Jobs6/name
+						, CompactedAdminDomain
+						, job
+					), Descr = "De banen na de woonallocatie plus de banen aan huis.";
 			}
 		}
 
