@@ -13,7 +13,7 @@
 
 Template DichtheidZichtjaar_T
 : Descr = "Berekent de dichtheden waarmee actoren en objecten in een bepaald zichtjaar worden toegewezen. Per sector en subsector wordt een dichtheid afgeleid, die deels is gebaseerd op de waargenomen dichtheid in het basisjaar en 
-	deels op tijdsafhankelijke aanpassingen (zoals de groei van het ruimtebeslag per baan in industrie, bouw en logistiek). Wordt aangeroepen per zichtjaar."
+	deels op aanpassingen per variant (zoals de kantoorcoefficient). Geeft ook de parameters van de regel voor de banen in bestaande werkcellen (Werkdichtheid, #926). Wordt aangeroepen per zichtjaar."
 {
 	//
 	parameter<Time/Zichtjaar> id;
@@ -23,9 +23,17 @@ Template DichtheidZichtjaar_T
 	parameter<String>    Zichtjaar_PrevName             := Time/Zichtjaar/PrevName[id];
 	parameter<YearRange> YearRange_rel                  := Time/Zichtjaar/YearRange_rel[id];
 	parameter<YearRange> PrevYearRange_rel              := Time/Zichtjaar/PrevYearRange_rel[id];
-	parameter<Jaar>      AantalJarenWerkGroeiAanpassing := YearRange_rel > ModelParameters/Werken/Groeifactor/JaarVanafWaarGeenWerkdichtheidMeerAangepastWordt
-	                                                       ? 0[jaar]
-	                                                       : ModelParameters/Werken/Groeifactor/Groeifactor_WanneerToepassen * (YearRange_rel - PrevYearRange_rel)[Jaar];
+	parameter<Jaar>      JarenSindsBasisjaar            := (YearRange_rel - ModelParameters/Model_StartYear)[Jaar], Descr = "De jaren van het basisjaar tot dit zichtjaar.";
+	parameter<Jaar>      JarenSindsBasisjaar_Vorig      := (PrevYearRange_rel - ModelParameters/Model_StartYear)[Jaar], Descr = "De jaren van het basisjaar tot het vorige zichtjaar; nul in het eerste zichtjaar.";
+
+	container Werkdichtheid
+	: Descr = "De parameters van de regel voor de banen in bestaande werkcellen voor deze variant (ModelParameters/Werken/Groeifactor, #926). De regel zelf staat in Templates/Allocatie/Zichtjaar_T,
+				StateVoorAllocatie/Werkdichtheid, omdat hij de groei van de claim per regio van werken nodig heeft."
+	{
+		container          Verlies := for_each_nedv(Actor/Jobs6/name, 'float32(VariantParameters/VariantK/VerliesWerkdichtheid_'+Actor/Jobs6/name+'[VariantParameters/VariantK/V/'+Variant_name+'] * 1[Jaar])', void, Float32), Descr = "Het verlies per jaar bij nul groei, per subsector voor deze variant.";
+		parameter<Float32> Opvang  := = 'VariantParameters/VariantK/OpvangWerkdichtheid[VariantParameters/VariantK/V/'+Variant_name+']', Descr = "Het deel van de groei van de claim dat bestaande werkcellen opvangen, voor deze variant.";
+		parameter<Float32> Jaren   := float32((JarenSindsBasisjaar - JarenSindsBasisjaar_Vorig) / 1[Jaar]), Descr = "De jaren sinds het vorige zichtjaar, in het eerste zichtjaar sinds het basisjaar.";
+	}
 
 
 	container            SectorxSubsectoren             :=
@@ -41,17 +49,17 @@ Template DichtheidZichtjaar_T
 			container Subsectoren := for_each_nedv(Actor/Jobs6/name, 'MakeDefined(Banen_perHa/Subsectoren/'+Actor/Jobs6/name+',0f)', AllocDomain, Job_ha);
 			
 			container PandFootprint_perJob
-			: Descr = "Pandvoetafdruk in m2 per baan per subsector. Wordt elk zichtjaar verhoogd met (1 + Groeifactor * AantalJarenWerkGroeiAanpassing) ten opzichte van het vorige zichtjaar. De groeifactor is gebaseerd op de waargenomen jaarlijkse stijging van het ruimtebeslag per baan tussen 1996 en 2019."
+			: Descr = "Pandvoetafdruk in m2 per baan per subsector voor nieuwe werkcellen: die van het basisjaar, doorgegeven van zichtjaar naar zichtjaar (#926)."
 			{
 				container Src          := = iif(id > 0[Time/Zichtjaar], Zichtjaar_PrevName+'/Src/Werken/PandFootprint_perJob/Subsectoren0', 'Basisjaar/PandFootprint_perJob'); //keten loopt via Subsectoren0 (zonder kantoor-override), anders compoundt de eenmalige Kantoorcoefficient_Groeifactor elk zichtjaar (#590)
 				
 				container Subsectoren0 :=
 					for_each_nedv(
 						Actor/Jobs6/name
-						, '(Src/'+Actor/Jobs6/name+' * (1f + (VariantParameters/VariantK/GroeiFootprintPerBaan_'+Actor/Jobs6/name+'[VariantParameters/VariantK/V/'+Variant_name+'] * AantalJarenWerkGroeiAanpassing)))'
+						, 'Src/'+Actor/Jobs6/name
 						, AllocDomain
 						, m2PandFootprint_job
-				), Descr = "Pandvoetafdruk per baan per subsector, met de variantspecifieke groeifactor lineair toegepast op het aantal jaren sinds het vorige zichtjaar.";
+				), Descr = "Pandvoetafdruk per baan per subsector, die van het vorige zichtjaar.";
 
 				container Subsectoren := Subsectoren0
 				{
@@ -64,13 +72,13 @@ Template DichtheidZichtjaar_T
 			{
 				container Src          := = iif(id > 0[Time/Zichtjaar], Zichtjaar_PrevName+'/Src/Werken/Job_Perm2PandFootprint/Subsectoren0', 'Basisjaar/Job_Perm2PandFootprint'); //keten loopt via Subsectoren0 (zonder kantoor-override), anders compoundt de eenmalige Kantoorcoefficient_Groeifactor elk zichtjaar (#590)
 				
-				container Subsectoren0 := //uitkomst in job/m2, factor gaat over groei m2/job. Src=job/m2
+				container Subsectoren0 :=
 				                          for_each_nedv(
 				                              Actor/Jobs6/name
-				                              , '1f / ((1f / Src/'+Actor/Jobs6/name+') * (1f + (VariantParameters/VariantK/GroeiFootprintPerBaan_'+Actor/Jobs6/name+'[VariantParameters/VariantK/V/'+Variant_name+'] * AantalJarenWerkGroeiAanpassing)))'
+				                              , 'Src/'+Actor/Jobs6/name
 				                              , AllocDomain
 				                              , job_m2PandFootprint
-				                          ), Descr = "Banen per m2 per subsector. De groeifactor gaat over de groei van m2 per baan; deze wordt hier omgedraaid zodat de uitkomst in baan per m2 staat.";
+				                          ), Descr = "Banen per m2 per subsector, die van het vorige zichtjaar.";
 
 				container Subsectoren := Subsectoren0
 				{
