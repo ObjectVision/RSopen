@@ -12,8 +12,8 @@ Wat het script meet. Alles staat op blokken van 100 m. Een kern is een woonkernv
 lagen plaats_vlak en plaats_multivlak), zoals Zichtjaar_T/Impl/GroeiplafondKern hem afleidt: een cel van 25 m hoort bij het vlak
 waar zijn midden in ligt, en een blok bij het vlak met het hoogste volgnummer onder zijn cellen. De grootte van een kern is het
 aantal woningen in zijn blokken op 1 januari van het beginjaar. De nieuwbouw is elke woning met een bouwjaar in de periode in de
-jaarset van 1 januari van het eindjaar. Een nieuwe woning hoort bij de kern van het dichtstbijzijnde kernblok binnen
-MAX_AFSTAND, en verder weg bij geen kern. De groei van een kern is zijn nieuwbouw gedeeld door zijn grootte, omgerekend naar tien
+jaarset van 1 januari van het eindjaar. Een nieuwe woning hoort bij de kern van het dichtstbijzijnde kernblok, hoe ver dat ook
+ligt, zoals in het model. De groei van een kern is zijn nieuwbouw gedeeld door zijn grootte, omgerekend naar tien
 jaar. Per kernklasse geeft het script het 95e percentiel van die groei over de kernen van de klasse met woningen, als fractie,
 in de vorm van het attribuut GroeiP95.
 """
@@ -33,7 +33,6 @@ import IjkDichtheidsrem as ijk  # noqa: E402
 B = 4                                            # cellen van 25 m per blok van 100 m, per richting
 KLASSEN = [0, 500, 2_000, 5_000, 20_000, 50_000]  # ondergrenzen van Groeiplafond/Klasse, in woningen
 KLASNAAM = ['onder500', 'van500tot2000', 'van2000tot5000', 'van5000tot20000', 'van20000tot50000', 'vanaf50000']
-MAX_AFSTAND = 1000                               # m, zoals Groeiplafond/ZoekStraal
 PERCENTIEL = 95
 WOONKERN = 18400                                 # visualisatiecode van 'Plaats - woonkern' in Classifications/Grondgebruik/BRT
 LAGEN = ['top10nl_plaats_vlak', 'top10nl_plaats_multivlak']
@@ -59,13 +58,12 @@ def lees_woonkernen(gpkg):
 def groei_per_kern(vlak, nv, start, nieuw, jaren):
     """Per kern de grootte, de klasse en de groei per tien jaar als fractie, voor de kernen met woningen."""
     grootte = np.bincount(vlak.ravel(), weights=start.ravel(), minlength=nv + 1)
-    afstand, (iy, ix) = ndimage.distance_transform_edt(vlak == 0, return_indices=True)
-    toe = np.where(afstand * 100 <= MAX_AFSTAND, vlak[iy, ix], 0)
-    erbij = np.bincount(toe.ravel(), weights=nieuw.ravel(), minlength=nv + 1)
+    _, (iy, ix) = ndimage.distance_transform_edt(vlak == 0, return_indices=True)
+    erbij = np.bincount(vlak[iy, ix].ravel(), weights=nieuw.ravel(), minlength=nv + 1)
     klasse = np.digitize(grootte, KLASSEN) - 1
     groei = erbij / np.maximum(grootte, 1) * 10.0 / jaren
     met = grootte[1:] > 0
-    return grootte[1:][met], klasse[1:][met], groei[1:][met], erbij[0], int((~met).sum())
+    return grootte[1:][met], klasse[1:][met], groei[1:][met], int((~met).sum())
 
 
 def main(argv):
@@ -84,10 +82,10 @@ def main(argv):
     nieuw = blok(ijk.naar_grid(x[bouwjaar >= van], y[bouwjaar >= van])[0].astype(np.float32))
     del x, y, bouwjaar
 
-    grootte, klasse, groei, los, zonder = groei_per_kern(vlak, nv, start, nieuw, tot - van)
+    grootte, klasse, groei, zonder = groei_per_kern(vlak, nv, start, nieuw, tot - van)
     regels = [f'BAG-store {a.bag_store}; voorraad op 1 januari {van}, nieuwbouw met bouwjaar {van} tot en met {tot - 1}',
               f'BRT {a.brt}; {nv} woonkernvlakken, waarvan {zonder} zonder woningen in een eigen blok',
-              f'woningen bij het begin {start.sum():.0f}, nieuwbouw {nieuw.sum():.0f}, waarvan bij geen kern {los:.0f}',
+              f'woningen bij het begin {start.sum():.0f}, nieuwbouw {nieuw.sum():.0f}',
               '',
               f'{"klasse":>18} {"kernen":>7} {"woningen":>10} {"p50":>7} {"p90":>7} {"p95":>7} {"p99":>7}']
     p95 = []
