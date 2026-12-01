@@ -71,7 +71,8 @@ $varianten = [ordered]@{
     'WLO_hoog_BAU2'           = 'BAU2'
     'WLO_hoog_NbSGenuanceerd' = 'NbSGenuanceerd'
     'WLO_hoog_NbSGenuanceerder' = 'NbSGenuanceerder'
-    'WLO_hoog_WBS'            = 'WBS'
+    'WLO_hoog_WBSInrichting'  = 'WBSInrichting'
+    'WLO_hoog_WBSSturing'     = 'WBSSturing'
 }
 if (-not $Verwacht) { $Verwacht = @($varianten.Values) }
 
