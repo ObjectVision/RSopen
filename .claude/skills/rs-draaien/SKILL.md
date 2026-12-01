@@ -60,6 +60,8 @@ Gemeten op 2026-09-16 met GeoDms20.17.0.m, op de code van #824 in een kopie met 
 
 Op een gedeelde LocalData is zo'n toets dus een schrijvende run; zie Toetsen terwijl een ander draait.
 
+In GeoDms20.30.0.m geldt het omgekeerde voor een item zonder opslag en zonder expliciete leveranciers: GeoDmsRun lost het op maar rekent het niet uit. Gemeten op 1 december 2026 (#884): een som over een landelijk raster en het resultaat van een band van een BGT-oppervlak kwamen opgevraagd terug in 0 s, zonder enige rekentijd of geheugen, en dezelfde som als `parameter<String>` met `StorageType = "str"` rekende wel, en schreef het bestand. Een `'Ready'`-trigger met `ExplicitSuppliers`, zoals de Generate-items van WriteBasedata, werkt nog wel. Wil je in 20.30 een tussenstap meten, hang er dan een klein tekstbestand aan en vraag dat op.
+
 ### Een meting naast een allocatie leest alleen geschreven kaarten
 
 Een meting op een gedraaide stand leest alleen wat de allocatie heeft weggeschreven: `ReadStand` of `ReadStand_Compacted` van het zichtjaar, of een losse tif met `StorageReadOnly`. Een item dat de schrijfkant leest, zoals `WriteStand`, `WriteStand_Compacted` of de iteraties onder `Iters/LastIter`, rekent de allocatie van dat zichtjaar opnieuw, ook als de stand er al staat. GeoDMS maakt een te schrijven tif aan het begin van het rekenen opnieuw aan, dus breekt die herberekening af of wordt hij gestopt, dan blijft er een lege kaart achter.
@@ -107,7 +109,7 @@ Een meta-expressie kan bovendien niet genest worden in een gewone expressie; de 
 
 `GeoDmsRun` neemt elk argument dat niet met `@` of `/` begint als itempad en werkt ze na elkaar af in hetzelfde proces. Elk item krijgt een eigen paar regels `{ Updating::[[item]]` en `} Updating::[[item]] (n secs)` in het log, dus de rekentijd per item blijft leesbaar. Faalt een item, dan loopt de lus door met het volgende, en het proces eindigt met exit 1 en een `[E]`-regel voor het gefaalde item (gemeten 2026-09-04 met een opzettelijk ontbrekend derde item: 2,4 s, exit 1, twee Updating-paren, een foutregel).
 
-Dit is de manier om werk te delen dat verschillende casussen gemeen hebben, zoals de indicatorenexport van meerdere varianten voor hetzelfde zichtjaar: alles onder `SourceData`, `BaseData` en `Classifications` wordt dan een keer ingelezen. `batch/RunIndicatoren.ps1` doet dat achter `-Gebundeld`. Twee kanttekeningen: er is een exitcode voor alle items samen, dus de status per item moet uit het log komen, en of de engine gedeelde tussenresultaten tussen twee items in het geheugen houdt is niet gemeten.
+Dit is de manier om werk te delen dat verschillende casussen gemeen hebben, zoals de indicatorenexport van meerdere varianten voor hetzelfde zichtjaar: alles onder `SourceData`, `BaseData` en `Classifications` wordt dan een keer ingelezen. `batch/RunIndicatoren.ps1` doet dat achter `-Gebundeld`. Twee kanttekeningen: er is een exitcode voor alle items samen, dus de status per item moet uit het log komen, en een tussenuitkomst die twee items delen, houdt de engine in het geheugen tot het laatste item haar heeft gebruikt (skill geodms-valkuilen, Een gedeelde tussenuitkomst blijft staan tot de laatste afnemer).
 
 Kies dit boven een verzamelitem met `ExplicitSuppliers` in de configuratie wanneer de items naar gedeelde paden schrijven of wanneer niet alle casussen uit de lijst mee moeten: het verzamelitem trekt alles gelijktijdig en over de hele lijst, de commandoregel precies wat je opgeeft en na elkaar.
 

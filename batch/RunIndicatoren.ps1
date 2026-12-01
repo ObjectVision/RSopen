@@ -311,7 +311,9 @@ function Test-Invoer {
     # Run4 maakt de BGT-oppervlakken alleen voor de landgebruikskaart en de bergingscapaciteiten alleen voor
     # het domein Water (WriteBasedata/Impl/MakeGroenBruinBlauwVerhard en MakeWaterbergingCapaciteit).
     if ($Domeinen['Landgebruikskaart']) {
-        $eisen += ,@('BaseData\Grondgebruik\BGT\GroenOpp_*.tif',           'BGT groen, bruin, verhard',  '/WriteBasedata/Generate_Run4_IndicatorenData')
+        $eisen += ,@('BaseData\Grondgebruik\BGT\GroenOpp_*.tif',           'BGT groen',                  '/WriteBasedata/Generate_Run4_GroenOpp')
+        $eisen += ,@('BaseData\Grondgebruik\BGT\WaterOpp_*.tif',           'BGT water',                  '/WriteBasedata/Generate_Run4_WaterOpp')
+        $eisen += ,@('BaseData\Grondgebruik\BGT\BruinOpp_*.tif',           'BGT bruin',                  '/WriteBasedata/Generate_Run4_BruinOpp')
     }
     if ($Domeinen['Water']) {
         $eisen += ,@('BaseData\Grondgebruik\BGT\*Capaciteit_*.tif',        'BGT bergingscapaciteiten',   '/WriteBasedata/Generate_Run4_IndicatorenData')
