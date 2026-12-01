@@ -990,7 +990,46 @@ Template Zichtjaar_T
 					Sector/xSubsector/name
 					, Sector/xSubsector/IsLandbouw ? '/Templates/Leeg' : 'Templates/VariantData/Trede_T('+string(id(Sector/xSubsector))+'[Sector/xSubsector], '+(Sector/IsWerken[Sector/xSubsector/Sector_rel] ? 'src_ZonderPlancapaciteit_Werken' : 'src_ZonderPlancapaciteit')+')'
 				);
-		}		
+		}
+
+		container GroeiplafondKern
+		: Descr = "De kernen van dit zichtjaar met hun groeiplafond (#929). Een kern is een aaneengesloten groep blokken van 100 m met een BRT-woonkern of met woningbouw die sinds het basisjaar
+					aan een kern is vastgebouwd, zodat een kern die een grote wijk kreeg de volgende stap groter is, zoals het bebouwd gebied van TredeDynamischeUrbanContour meegroeit (#749). Een blok buiten
+					een kern hoort bij de dichtstbijzijnde kern binnen ModelParameters/Wonen/Groeiplafond/ZoekStraal. Het plafond geldt voor alle woningen die de kern in dit zichtjaar samen krijgt; de
+					begrenzing zelf staat in IterSubsector_T_Wonen/BegrenzingKern."
+		{
+			parameter<Float32> Staplengte           := value(uint32(rjoin(lowercase(name), lowercase(Time/Zichtjaar/name), Time/Zichtjaar/YearRange_rel)) - uint32(rjoin(lowercase(name), lowercase(Time/Zichtjaar/name), Time/Zichtjaar/PrevYearRange_rel)), Float32), Descr = "Het aantal jaren van het vorige zichtjaar, of het basisjaar, tot dit zichtjaar.";
+
+			attribute<Bool>    IsKern_AdminDomain   (AdminDomain) := /BaseData/Grondgebruik/BRT/IsWoonkern/Per_AdminDomain || TredeDynamischeUrbanContour/IsAangeslotenNieuwbouw && TredeDynamischeUrbanContour/IsModelNieuwbouwWonen_AdminDomain, Descr = "Een BRT-woonkern, of woningbouw die aan een kern vastzit (#862); losse nieuwbouw op een erf maakt geen eigen kern.";
+			attribute<Bool>    IsKern               (AllocDomain) := sum(uint32(IsKern_AdminDomain), AdminDomain/AllocDomain_rel) > 0, Descr = "Een blok hoort bij een kern als een van zijn cellen dat doet.";
+			attribute<Float32> Woningen_AdminDomain (AdminDomain) := ='MakeDefined(value(recollect_by_cond(AdminDomain/IsCompactedDomain, add('+asItemList('StateVoorAllocatie0/Wonen/'+WP2xVSSH/name)+')), Float32), 0f)', Descr = "De woningen aan het begin van dit zichtjaar, van voor het legen van de percelen voor herontwikkeling, want de kern is na de allocatie weer zo groot.";
+			attribute<Float32> Woningen             (AllocDomain) := sum(Woningen_AdminDomain, AdminDomain/AllocDomain_rel);
+
+			unit<UInt32> Gebied := district_8(IsKern)
+			, Descr = "De aaneengesloten delen van IsKern en van de rest; alleen een deel met IsKern is een kern."
+			{
+				attribute<Bool> IsKernGebied := sum(uint32(IsKern), Districts) > 0;
+			}
+
+			unit<UInt32> Kern := select_with_org_rel(Gebied/IsKernGebied)
+			{
+				attribute<.>                                   Per_Gebied (Gebied) := invert(org_rel);
+				attribute<Float32>                             Woningen            := sum(../Woningen, EigenKern_rel);
+				attribute</ModelParameters/Wonen/Groeiplafond/Klasse> Klasse_rel   := classify(Woningen, /ModelParameters/Wonen/Groeiplafond/Klasse/Ondergrens);
+				attribute<Float32>                             Plafond             := /ModelParameters/Wonen/Groeiplafond/Factor * /ModelParameters/Wonen/Groeiplafond/Klasse/GroeiP95[Klasse_rel] * Woningen * Staplengte / 10f, Descr = "Hoeveel woningen de kern in dit zichtjaar hooguit krijgt.";
+			}
+			attribute<Kern>    EigenKern_rel        (AllocDomain) := Kern/Per_Gebied[Gebied/Districts], Descr = "De kern waar het blok zelf in ligt.";
+
+			unit<UInt64> KernBlok := select_with_org_rel(IsKern)
+			{
+				attribute<rdc_meter> geometry := AllocDomain/point[org_rel];
+				attribute<Kern>      Kern_rel := EigenKern_rel[org_rel];
+			}
+			attribute<KernBlok> DichtstbijzijndBlok (AllocDomain) := connect(KernBlok/geometry, AllocDomain/point);
+			attribute<meter>    Afstand             (AllocDomain) := value(dist(KernBlok/geometry[DichtstbijzijndBlok], AllocDomain/point), meter), Descr = "De afstand tussen de middens van het blok en het dichtstbijzijnde blok van een kern; nul in een kern.";
+			attribute<Kern>     Kern_rel            (AllocDomain) := Afstand <= /ModelParameters/Wonen/Groeiplafond/ZoekStraal ? KernBlok/Kern_rel[DichtstbijzijndBlok] : (0/0)[Kern], Descr = "De kern waar het blok bij hoort: de eigen, of de dichtstbijzijnde binnen ZoekStraal; leeg daarbuiten.";
+			attribute<Kern>     Kern_rel_Compacted  (CompactedAdminDomain) := Kern_rel[CompactedAdminDomain/AllocDomain_rel];
+		}
 
 		container GroenNabijheid
 		: Descr = "Hedonische natuur- en waternabijheid aan het begin van dit zichtjaar, als correctie op de geschiktheid voor wonen (#637). De prijsindex waardeert natuur in de schijf 0-2500m en water in de schijf 0-500m (#481, #566), maar de opbrengsten per ontwikkelpakket zijn gerekend met de basisjaar-fracties. Hier wordt bepaald hoeveel die fracties inmiddels zijn veranderd. Wat in een zichtjaar wordt gebouwd, is gebouwd in de periode ervoor, en kan dus niet beprijsd zijn met natuur die in diezelfde periode is aangelegd; daarom telt alleen wat aan het begin van het zichtjaar al ligt. Daarmee is er ook geen endogeniteit binnen het zichtjaar: de kaart ligt vast voordat de eerste iteratie begint."
