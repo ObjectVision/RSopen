@@ -7,7 +7,7 @@
 // Contactpersoon/ontwikkelaar Object Vision: Jip Claassens (jclaassens@objectvision.nl)
 // Contactpersoon/ontwikkelaar Deltares: Bart Rijken (bart.rijken@deltares.nl)
 //
-// Laadt via #include: Aanbod.
+// Laadt via #include: Aanbod, Schade, Weguitval.
 //
 // Onderdeel: Indicatoren piekbuiberging en regenwaterhergebruik
 // Herkomst: geen eigen bronbestanden; kennis en rekenregels: kengetallen team Stad van Deltares (#798)
@@ -21,12 +21,23 @@ container Piekbuiberging := Basisjaar/Piekbuiberging
 			leveren aan deze indicator per constructie nul; de rij piekbui_aanbod_op_wbcellen_mln_m3 in Diagnose/Checks bewaakt dat."
 {
 	#include<Aanbod.dms> // Is extra tov bestaand aanbod (het aanbod achter de restopgave in basisjaar)
+	#include<Schade.dms>
+	#include<Weguitval.dms>
+
+	attribute<Bool> IsNieuwBebouwd (AdminDomain) := = /ModelParameters/SectorAllocRegio/Uq_Sectors/HasVerblijfsrecreatieSector
+		? 'Aanbod/WaarAllocatieHeeftPlaatsgevonden/Wonen/AllocatieHeeftPlaatsgevonden || Aanbod/WaarAllocatieHeeftPlaatsgevonden/Werken/AllocatieHeeftPlaatsgevonden || Aanbod/WaarAllocatieHeeftPlaatsgevonden/Verblijfsrecreatie/AllocatieHeeftPlaatsgevonden'
+		: 'Aanbod/WaarAllocatieHeeftPlaatsgevonden/Wonen/AllocatieHeeftPlaatsgevonden || Aanbod/WaarAllocatieHeeftPlaatsgevonden/Werken/AllocatieHeeftPlaatsgevonden'
+	, Descr = "De cellen waar de allocatie in dit zichtjaar wonen, werken of verblijfsrecreatie heeft staan: de cellen met een nieuwbouwtak in Aanbod.";
+	attribute<Bool> IsNieuwBuitenBestaand (AdminDomain) := IsNieuwBebouwd && !BestaandBebouwdGebied, Descr = "De nieuwe stad buiten de begrenzing van het basisjaar (#867).";
+	attribute<Bool> GebiedMetOpgave (AdminDomain) := /ModelParameters/Piekbuiberging/OpgaveOokInNieuweStad ? BestaandBebouwdGebied || IsNieuwBebouwd : BestaandBebouwdGebied
+	, Descr = "Waar deze indicator in dit zichtjaar een opgave kent, en dus ook aanbod en schade telt; zie ModelParameters/Piekbuiberging/OpgaveOokInNieuweStad (#867).";
 
 	container PerGrid
 	{
-		attribute<meter3>  Opgave                   (Grid) := Basisjaar/Piekbuiberging/PerGrid/Opgave, StorageName = "=replace(StorageStr_PerGrid, '@V@', 'Opgave')", StorageType = "gdalwrite.grid";
-		attribute<meter3>  AanbodOngemaskeerd       (Grid) := ='sum(Piekbuiberging/Aanbod/Totaal, AdminDomain/rdc_'+Grid_ref+'_rel)', Descr = "Alle bergingscapaciteit in het blok, ook die buiten bestaand bebouwd gebied. Staat er alleen om Aanbod en AanbodBuitenUrbanContour te kunnen optellen tot een controleerbaar geheel; de dekkingsgraad rekent met Aanbod.";
-		attribute<meter3>  Aanbod                   (Grid) := ='sum(Piekbuiberging/Aanbod/Totaal * float32(BestaandBebouwdGebied), AdminDomain/rdc_'+Grid_ref+'_rel)'
+		attribute<meter3> Opgave             (Grid) := ='sum(WaterdiepteBijHevigeNeerslag * AdminDomain/NrMeter2PerCell * float32(GebiedMetOpgave), AdminDomain/rdc_'+Grid_ref+'_rel)', StorageName = "=replace(StorageStr_PerGrid, '@V@', 'Opgave')", StorageType = "gdalwrite.grid";
+		attribute<meter3> AanbodOngemaskeerd (Grid) := ='sum(Piekbuiberging/Aanbod/Totaal, AdminDomain/rdc_'+Grid_ref+'_rel)'
+		, Descr = "Alle bergingscapaciteit in het blok, ook die buiten bestaand bebouwd gebied. Staat er alleen om Aanbod en AanbodBuitenUrbanContour te kunnen optellen tot een controleerbaar geheel; de dekkingsgraad rekent met Aanbod.";
+		attribute<meter3> Aanbod             (Grid) := ='sum(Piekbuiberging/Aanbod/Totaal * float32(GebiedMetOpgave), AdminDomain/rdc_'+Grid_ref+'_rel)'
 		, StorageName = "=replace(StorageStr_PerGrid, '@V@', 'Aanbod')", StorageType = "gdalwrite.grid"
 		, Descr = "De bergingscapaciteit in het blok die ligt waar ook opgave is, dus binnen bestaand bebouwd gebied (#741). Zonder deze maskering telt het hele blokaanbod mee terwijl de opgave op celniveau op
 					bestaand bebouwd gebied is gemaskeerd, en die asymmetrie loopt in de tijd op, want het model bouwt aan de stadsrand terwijl de begrenzing op het basisjaar bevroren staat. Gevolg: nieuwbouw
@@ -46,7 +57,7 @@ container Piekbuiberging := Basisjaar/Piekbuiberging
 
 		attribute<float32> Dekkingsgraad            (Grid) := Gedekt / Opgave;
 
-		attribute<meter3>  Opgave_T100              (Grid) := Basisjaar/Piekbuiberging/PerGrid/Opgave_T100, Descr = "De opgave bij de tweede bui (#828), zonder schrijver: een basisjaargrootheid uit de dieptekaart, die de tabelstap even goed levend rekent.";
+		attribute<meter3> Opgave_70mm_1h        (Grid) := ='sum(WaterdiepteBijHevigeNeerslag_70mm_1h * AdminDomain/NrMeter2PerCell * float32(GebiedMetOpgave), AdminDomain/rdc_'+Grid_ref+'_rel)', Descr = "De opgave bij de tweede bui (#828), zonder schrijver: een som over de dieptekaart die de tabelstap even goed levend rekent.";
 	}
 
 	// -- de bron van de aggregaties: levend, of teruggelezen uit de export (#824); zie KostenWoningbouw voor de opzet --
@@ -57,35 +68,35 @@ container Piekbuiberging := Basisjaar/Piekbuiberging
 	container Read
 	: Descr = "De posten van dit zichtjaar teruggelezen uit de tifs die de items hierboven schrijven, voor een tabelrun met ModelParameters/TabellenUitExport aan (#824). Dezelfde bestandsnamen als de schrijvers, dus een hernoeming daar hoort hier mee te gaan."
 	{
-		attribute<meter3>        Opgave                   (Grid) : StorageName = "=replace(StorageStr_PerGrid, '@V@', 'Opgave')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
-		attribute<meter3>        Aanbod                   (Grid) : StorageName = "=replace(StorageStr_PerGrid, '@V@', 'Aanbod')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
-		attribute<meter3>        AanbodBuitenUrbanContour (Grid) : StorageName = "=replace(StorageStr_PerGrid, '@V@', 'AanbodBuitenUrbanContour')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
-		attribute<meter3>        Ongedekt                 (Grid) : StorageName = "=replace(StorageStr_PerGrid, '@V@', 'Ongedekt')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
-		attribute<meter3>        AanbodZonderOpgave       (Grid) : StorageName = "=replace(StorageStr_PerGrid, '@V@', 'AanbodZonderOpgave')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
-		attribute<Eur>           Aanleg            (AdminDomain) : StorageName = "=replace(StorageStr_Kosten, '@V@', 'Aanleg')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
-		attribute<Eur_jaarlijks> OnderhoudPerJaar  (AdminDomain) : StorageName = "=replace(StorageStr_Kosten, '@V@', 'OnderhoudPerJaar')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
-		attribute<Eur>           Onderhoud_NCW     (AdminDomain) : StorageName = "=replace(StorageStr_Kosten, '@V@', 'Onderhoud_NCW')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
-		attribute<meter3>        Opgave_T100              (Grid) := Basisjaar/Piekbuiberging/PerGrid/Opgave_T100, Descr = "Geen tif: de opgave bij de tweede bui komt in beide routes uit het basisjaar.";
+		attribute<meter3> Opgave (Grid) : StorageName = "=replace(StorageStr_PerGrid, '@V@', 'Opgave')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
+		attribute<meter3> Aanbod (Grid) : StorageName = "=replace(StorageStr_PerGrid, '@V@', 'Aanbod')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
+		attribute<meter3> AanbodBuitenUrbanContour (Grid) : StorageName = "=replace(StorageStr_PerGrid, '@V@', 'AanbodBuitenUrbanContour')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
+		attribute<meter3> Ongedekt (Grid) : StorageName = "=replace(StorageStr_PerGrid, '@V@', 'Ongedekt')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
+		attribute<meter3> AanbodZonderOpgave (Grid) : StorageName = "=replace(StorageStr_PerGrid, '@V@', 'AanbodZonderOpgave')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
+		attribute<Eur> Aanleg (AdminDomain) : StorageName = "=replace(StorageStr_Kosten, '@V@', 'Aanleg')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
+		attribute<Eur_jaarlijks> OnderhoudPerJaar (AdminDomain) : StorageName = "=replace(StorageStr_Kosten, '@V@', 'OnderhoudPerJaar')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
+		attribute<Eur> Onderhoud_NCW (AdminDomain) : StorageName = "=replace(StorageStr_Kosten, '@V@', 'Onderhoud_NCW')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
+		attribute<meter3> Opgave_70mm_1h (Grid) := PerGrid/Opgave_70mm_1h, Descr = "Geen tif: de opgave bij de tweede bui wordt in beide routes levend gerekend.";
 	}
 	container Calc
 	{
-		attribute<meter3>        Opgave                   (Grid) := PerGrid/Opgave;
-		attribute<meter3>        Opgave_T100              (Grid) := PerGrid/Opgave_T100;
-		attribute<meter3>        Aanbod                   (Grid) := PerGrid/Aanbod;
-		attribute<meter3>        AanbodBuitenUrbanContour (Grid) := PerGrid/AanbodBuitenUrbanContour;
-		attribute<meter3>        Ongedekt                 (Grid) := PerGrid/Ongedekt;
-		attribute<meter3>        AanbodZonderOpgave       (Grid) := PerGrid/AanbodZonderOpgave;
-		attribute<Eur>           Aanleg            (AdminDomain) := Kosten/Aanleg;
-		attribute<Eur_jaarlijks> OnderhoudPerJaar  (AdminDomain) := Kosten/OnderhoudPerJaar;
-		attribute<Eur>           Onderhoud_NCW     (AdminDomain) := Kosten/Onderhoud_NCW;
+		attribute<meter3>        Opgave                   (Grid)        := PerGrid/Opgave;
+		attribute<meter3>        Opgave_70mm_1h              (Grid)        := PerGrid/Opgave_70mm_1h;
+		attribute<meter3>        Aanbod                   (Grid)        := PerGrid/Aanbod;
+		attribute<meter3>        AanbodBuitenUrbanContour (Grid)        := PerGrid/AanbodBuitenUrbanContour;
+		attribute<meter3>        Ongedekt                 (Grid)        := PerGrid/Ongedekt;
+		attribute<meter3>        AanbodZonderOpgave       (Grid)        := PerGrid/AanbodZonderOpgave;
+		attribute<Eur>           Aanleg                   (AdminDomain) := Kosten/Aanleg;
+		attribute<Eur_jaarlijks> OnderhoudPerJaar         (AdminDomain) := Kosten/OnderhoudPerJaar;
+		attribute<Eur>           Onderhoud_NCW            (AdminDomain) := Kosten/Onderhoud_NCW;
 	}
 	container         Bron               := = /ModelParameters/TabellenUitExport ? 'Read' : 'Calc'
 	, Descr = "Waar de aggregaties hun per-celposten vandaan halen: Calc (berekend) of Read (de export van dit zichtjaar teruggelezen), gestuurd door ModelParameters/TabellenUitExport (#824).";
 
 	container TweedeBui
-	: Descr = "De balans per blok bij de bui van eens per 100 jaar (#828): dezelfde wegstreping als in PerGrid, met de opgave van de tweede bui tegen hetzelfde aanbod. Uit Bron, zodat een tabelrun het aanbod terugleest; de opgave zelf komt uit het basisjaar."
+	: Descr = "De balans per blok bij de bui van 70 mm in 1 uur (#828): dezelfde wegstreping als in PerGrid, met de opgave van de tweede bui tegen hetzelfde aanbod. Uit Bron, zodat een tabelrun het aanbod terugleest; de opgave zelf komt uit het basisjaar."
 	{
-		attribute<meter3> Opgave   (Grid) := Bron/Opgave_T100;
+		attribute<meter3> Opgave   (Grid) := Bron/Opgave_70mm_1h;
 		attribute<meter3> Ongedekt (Grid) := max_elem(Opgave - Bron/Aanbod, 0[meter3]);
 		attribute<meter3> Gedekt   (Grid) := Opgave - Ongedekt;
 	}
@@ -109,12 +120,12 @@ container Piekbuiberging := Basisjaar/Piekbuiberging
 		attribute<Eur_jaarlijks> OnderhoudskostenPerJaar      (Regio) := sum(Bron/OnderhoudPerJaar, Regio/Per_AdminDomain_Fijn);
 		attribute<Eur>           Onderhoudskosten_NCW         (Regio) := sum(Bron/Onderhoud_NCW,    Regio/Per_AdminDomain_Fijn);
 		
-		// De tweede bui (#828), dezelfde vijf grootheden op de opgave van T100.
-		attribute<Meter3>        Opgave_T100                  (Regio) := sum(TweedeBui/Opgave,   Regio/Per_Grid);
-		attribute<Meter3>        Ongedekt_T100                (Regio) := sum(TweedeBui/Ongedekt, Regio/Per_Grid);
-		attribute<meter3>        Gedekt_T100                  (Regio) := Opgave_T100 - Ongedekt_T100;
-		attribute<float32>       Dekkingsgraad_T100           (Regio) := Gedekt_T100 / Opgave_T100;
-		attribute<float32>       Dekkingsgraad_Onbegrensd_T100 (Regio) := min_elem(Aanbod, Opgave_T100) / Opgave_T100;
+		// De tweede bui (#828), dezelfde vijf grootheden op de opgave van 70 mm in 1 uur.
+		attribute<Meter3>  Opgave_70mm_1h                   (Regio) := sum(TweedeBui/Opgave,   Regio/Per_Grid);
+		attribute<Meter3>  Ongedekt_70mm_1h                 (Regio) := sum(TweedeBui/Ongedekt, Regio/Per_Grid);
+		attribute<meter3>  Gedekt_70mm_1h                   (Regio) := Opgave_70mm_1h - Ongedekt_70mm_1h;
+		attribute<float32> Dekkingsgraad_70mm_1h            (Regio) := Gedekt_70mm_1h / Opgave_70mm_1h;
+		attribute<float32> Dekkingsgraad_Onbegrensd_70mm_1h  (Regio) := min_elem(Aanbod, Opgave_70mm_1h) / Opgave_70mm_1h;
 
 		attribute<float32>       Dekkingsgraad                (Regio) := Gedekt / Opgave;
 		attribute<float32>       Dekkingsgraad_Onbegrensd     (Regio) := min_elem(Aanbod, Opgave) / Opgave, Descr = "De dekkingsgraad die zou gelden als het aanbod binnen de regio vrij naar de opgave kon stromen, dus zonder de begrenzing per blok. Samen met Dekkingsgraad spant dit de bandbreedte op die de
@@ -141,11 +152,11 @@ container Piekbuiberging := Basisjaar/Piekbuiberging
 		parameter<float32>       Dekkingsgraad                        := Gedekt / Opgave;
 		parameter<float32>       Dekkingsgraad_Onbegrensd             := min_elem(Aanbod, Opgave) / Opgave;
 
-		parameter<Meter3>        Opgave_T100                          := sum(TweedeBui/Opgave);
-		parameter<Meter3>        Ongedekt_T100                        := sum(TweedeBui/Ongedekt);
-		parameter<meter3>        Gedekt_T100                          := Opgave_T100 - Ongedekt_T100;
-		parameter<float32>       Dekkingsgraad_T100                   := Gedekt_T100 / Opgave_T100;
-		parameter<float32>       Dekkingsgraad_Onbegrensd_T100         := min_elem(Aanbod, Opgave_T100) / Opgave_T100;
+		parameter<Meter3>  Opgave_70mm_1h                  := sum(TweedeBui/Opgave);
+		parameter<Meter3>  Ongedekt_70mm_1h                := sum(TweedeBui/Ongedekt);
+		parameter<meter3>  Gedekt_70mm_1h                  := Opgave_70mm_1h - Ongedekt_70mm_1h;
+		parameter<float32> Dekkingsgraad_70mm_1h           := Gedekt_70mm_1h / Opgave_70mm_1h;
+		parameter<float32> Dekkingsgraad_Onbegrensd_70mm_1h := min_elem(Aanbod, Opgave_70mm_1h) / Opgave_70mm_1h;
 	}
 	
 	container Kosten

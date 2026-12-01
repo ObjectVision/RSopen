@@ -19,7 +19,7 @@ container Piekbuiberging
 : Descr = "Parameters van de piekbuiberging: de indicator (Templates/Indicatoren/Piekbuiberging.dms en de container Piekbuiberging in Templates/Indicatoren_T/Basisjaar.dms) en de bergingspost in het exploitatiesaldo van wonen (Templates/VariantData_T/Geschiktheden/Piekbuibergingkosten.dms), met de kentallen per maatregel in WaterretentieK (#516). Hier staan de waarden bij elkaar zodat ze in de metadata-export van een levering verschijnen (ExportSettings.dms); wat per variant verschilt staat in het blok Waterretentie stad van VariantParameters/VariantK."
 {
 	parameter<string>  Grid_ref                           := '500m', Descr = "De blokmaat waarop opgave en aanbod tegen elkaar worden weggestreept: 100m of 500m. Toelichting en gevoeligheid bij de lezer in Basisjaar.dms.";
-	parameter<string>  Kans_ref                           := '1000', Descr = "Welke van de twee dieptekaarten de opgave levert: 1000 (140 mm in 2 uur, herhalingstijd ongeveer 1000 jaar) of 100 (70 mm). Toelichting bij de lezer in Basisjaar.dms.";
+	parameter<string>  Bui_ref                            := '155mm_2h', Descr = "Welke van de twee buien de opgave levert: 155mm_2h (155 mm in 2 uur) of 70mm_1h (70 mm in 1 uur). Toelichting bij de lezer in Basisjaar.dms.";
 	parameter<uint32>  OpbouwEindjaar                     := 2050, IntegrityCheck = "this > uint32(Model_StartYear)", Descr = "Het jaar waarin het aanbod in bestaand gebied volledig is (#746); komt uit de naam van de fracties FractieGroenDakBestaandeBouwIn2050 en FractieBlauwDakBestaandeBouwIn2050. De controle houdt hem boven het basisjaar, want de noemer van de tijdfactor is een uint32-verschil en zou anders stil omslaan.";
 	parameter<float32> AandeelWijkwegInOpenbareVerharding := 0.50f
 	, IntegrityCheck = "this >= 0f && this <= 1f"
@@ -27,6 +27,14 @@ container Piekbuiberging
 				holle weg een maatregel op de rijbaan is en de halfverharding op alles. De 0,50 is de verhouding tussen rijbaan en halfverhardbaar oppervlak in de BGT-capaciteitskaarten, een landelijk
 				gemiddelde van de bestaande stad als proxy voor een nieuwe wijk. Gelezen door Templates/Indicatoren/Piekbuiberging/Aanbod/WaarAllocatieHeeftPlaatsgevonden.dms, container OpVerhardOpenbaar
 				bij wonen en in de template daaronder.", Source = "BGT-capaciteitskaarten, rijbaan lokale weg plus OV-baan tegenover halfverhardbaar oppervlak";
+
+	parameter<bool> OpgaveOokInNieuweStad := TRUE
+	, Descr = "Telt de piekbuiopgave ook op de cellen die de allocatie buiten bestaand bebouwd gebied heeft bebouwd (#867)? FALSE houdt opgave, aanbod en schade op de begrenzing van het basisjaar; TRUE leest daar dezelfde dieptekaart, die het maaiveld van voor die bebouwing kent.";
+
+	parameter<meter> VloerpeilBovenMaaiveld := 0.10[meter]
+	, IntegrityCheck = "this >= 0[meter]"
+	, Descr = "Hoe ver de begane grond boven het maaiveld ligt, in de schade door een piekbui aan woningen en bedrijven: de schadefunctie leest de diepte min deze hoogte, en nul als het water lager blijft (#875). Geldt voor bestaande bouw en nieuwbouw, en niet voor de overstromingsschade uit hoofd- en regionaal watersysteem, die de SSM volgt. Een schematiseringswaarde en geen norm; in de praktijk ligt de vloer 0 tot 0,21 m boven maaiveld, en 0,20 m is de gevoeligheidsvariant die Deltares noemt. Bij de lage diepten van een piekbui bepaalt deze waarde een groot deel van de gebouwschade."
+	, Source = "Deltares (2025), Indicatieve kartering op landelijke schaal van dreiging hoge grondwaterstanden, 11211555-004-ZWS-0001, paragraaf 2.4 en tabel 2-2; keuze van Deltares in #875";
 
 	parameter<float32> OpslagIndirecteKosten := 0.15f
 	, IntegrityCheck = "this >= 0f && this < 1f"
@@ -84,6 +92,36 @@ container Piekbuiberging
 			attribute<string> Label := name;
 		
 			container V := for_each_nedv(AsItemName(name), string(id(.))+'[..]', void, .);
+		}
+	}
+
+	container Weguitval
+	: Descr = "De kentallen van de weguitval door een piekbui (Templates/Indicatoren/Piekbuiberging/Weguitval.dms, #873). De uitvalregel staat per wegklasse in een tabel, zodat een graduele functie of een regel per wegtype later de waarden kan vervangen zonder dat de rekenregel verandert."
+	{
+		parameter<meter> IntervalMeetpunten := 25[meter]
+		, Descr = "Om de hoeveel meter de waterdiepte op een wegvak wordt afgelezen; de cel van de dieptekaart is 25 meter. Een kleiner interval geeft meer punten en verandert de uitvalregel nauwelijks.";
+		parameter<bool> GemiddeldeAlleenOverNatDeel := TRUE
+		, Descr = "Waarover de gemiddelde diepte van de uitvalregel gaat: FALSE over het hele wegvak met droog als nul, TRUE alleen over het natte deel. De levering geeft droog als leeg en dan middelt RA2CE alleen over het natte deel; of de studies van Deltares hetzelfde deden is de open vraag in #873."
+		, Source = "RA2CE, ra2ce/network/hazard/hazard_intersect/hazard_intersect_builder_for_tif.py, get_valid_mean";
+		parameter<min> NormReistijdZiekenhuis := 25[min]
+		, Descr = "De rijtijd naar het dichtstbijzijnde ziekenhuis waarboven een woning in de maat WoningenBovenNorm valt: de 25 minuten rijtijd uit de 45-minutennorm, die daarnaast 15 minuten uitruk en 5 minuten behandeling telt. Gerekend op de snelheden van WegK, dus zonder zwaailicht."
+		, Source = "45-minutennorm voor spoedeisende hulp, Uitvoeringsregeling Wkkgz; verdeling over uitruk, behandeling en rijtijd uit de bereikbaarheidsanalyses van het RIVM";
+
+		unit<uint8> WegK : nrofrows = 8
+		, Descr = "Per functionele wegklasse van het NWB (FRC, 0 is hoofdweg en 7 het laagst) de uitvalregel en de rijsnelheid. De snelheden zijn een aanname voor de vrije reistijd, zonder verkeer; ze bepalen de extra reistijd en niet welke wegen uitvallen."
+		, Source = "Drempels: 10 cm gemiddelde diepte en 25 procent blootgesteld, RA2CE op basis van Pregnolato et al. (2017), zie #873; snelheden: aanname ObjectVision bij de wegklassen van het NWB"
+		{
+			attribute<String>  FRC            : ['0'  ,'1'  ,'2'  ,'3'  ,'4'  ,'5'  ,'6'  ,'7'  ], IntegrityCheck = "all(IsDefined(this))";
+			attribute<meter>   DiepteDrempel  : [0.10 ,0.10 ,0.10 ,0.10 ,0.10 ,0.10 ,0.10 ,0.10 ], IntegrityCheck = "all(IsDefined(this))";
+			attribute<float32> FractieDrempel : [0.25 ,0.25 ,0.25 ,0.25 ,0.25 ,0.25 ,0.25 ,0.25 ], IntegrityCheck = "all(this > 0f && this <= 1f)";
+			attribute<km_hr>   Snelheid       : [100  ,90   ,70   ,70   ,60   ,50   ,30   ,15   ], IntegrityCheck = "all(this > 0[km_hr])";
+		}
+
+		unit<uint8> BaansoortZonderAuto : nrofrows = 11
+		, Descr = "De baansoorten van het NWB waar geen auto rijdt en die dus niet in het wegennet horen: fietspad, voetpad, bromfiets-voetpad, busbaan, OV-baan, voetgangersgebied, ruiterpad, vliegbaan, de veren zonder auto's en de calamiteitendoorsteken. De autoveren (VDA) blijven in het net, zodat Schiermonnikoog en andere eilanden niet als afgesneden tellen."
+		, Source = "Codes en namen uit het NWB, 2025-11-01; de indeling is een keuze van ObjectVision op grond van de wegnamen per code"
+		{
+			attribute<String> code : ['FP','VP','BVP','BUS','OVB','VZ','RP','VV','VDF','VDV','CADO'], IntegrityCheck = "all(IsDefined(this))";
 		}
 	}
 
