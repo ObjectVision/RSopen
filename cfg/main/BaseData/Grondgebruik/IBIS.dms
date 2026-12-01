@@ -16,8 +16,8 @@
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 container IBIS: using = "Units;Geography;Classifications;Classifications/Grondgebruik"
-, Descr = "De afleidingen uit de IBIS-werklocaties van de jaargang in ModelParameters/IBIS_Year: de milieuzone van wonen, de zone waarin milieugevoelige werkfuncties restrictief zijn en de
-			bedrijfsmatige terreinen, elk als ontkoppelde tif. Het inlezen en de stapeling van de jaargangen staan in SourceData/Grondgebruik/IBIS (#440)."
+, Descr = "De afleidingen uit de IBIS-werklocaties van de jaargang in ModelParameters/IBIS_Year: de milieuzone van wonen, de zone waarin milieugevoelige werkfuncties restrictief zijn, de
+			terreinen die als vol tellen en de bedrijfsmatige terreinen, elk als ontkoppelde tif. Het inlezen en de stapeling van de jaargangen staan in SourceData/Grondgebruik/IBIS (#440)."
 {
 	unit<uint32> Result := ='/SourceData/Grondgebruik/IBIS/Y'+ModelParameters/IBIS_Year
 	{
@@ -125,6 +125,41 @@ container IBIS: using = "Units;Geography;Classifications;Classifications/Grondge
 		, Descr = "Binnen de milieucat-buffer van een werklocatie met categorie 4 of hoger; daar zijn milieugevoelige werkfuncties en verblijfsrecreatie in de basisjaar-zeef restrictief. Drie standen: niet
 				ontkoppeld rekent door zonder tussenbestand, ontkoppeld met een geldige fingerprint leest de tif, ontkoppeld zonder geldige fingerprint rekent en schrijft in een keer, inclusief het
 				zijbestand. Decoupling_RestrictiefGevoeligeWerkfuncties/Explanation zegt waarom een bestand wel of niet hergebruikt wordt.";
+		attribute<float64>   Fractie_Uitgegeven                   := Uitgegeven / netto_oppervlakte;
+		attribute<bool>      IsVol_obvFractie                     := Fractie_Uitgegeven >= ModelParameters/Werken/BedrijfsterreinUitgegevenFractieAlsVolBeschouwen;
+		attribute<bool>      Calc_IsVol_grid        (AdminDomain) := (IsVol_obvFractie || IsVol)[Per_AdminDomain];
+
+		parameter<String>    Uitgifte_Versie                      := '2026-10-12', Descr = "Sleutel voor de rekenregel van NogUitgeefbaarHa in de fingerprint van IsVol_grid: sinds deze datum telt een lege uitgifte in het peiljaar als nul, waar het terrein daarvoor als helemaal
+				uitgegeven telde. Een andere waarde dan in het zijbestand maakt de kaart opnieuw, dus de waarde verandert mee met die regel; krijgt een volgende wijziging een issue, zet dan het issuenummer.";
+
+		parameter<String>    FileName_IsVol_grid                  := '%LocalDataProjDir%/BaseData/Grondgebruik/IBIS/IsVol_grid_'+/ModelParameters/IBIS_Year+'_'+/ModelParameters/StudyArea+'_'+/ModelParameters/Advanced/AdminDomain_ref+'.tif', Descr = "Het pad zonder hash; DecoupledFile_T zet de hash erin en geeft het pad door als StorageFile.";
+
+		parameter<String>    Fingerprint_IsVol_grid               :=
+			  'ibis_year='     + /ModelParameters/IBIS_Year
+			+ ';ibis_sources=2023:IBIS_werklocaties_2023.gpkg,2024:IBIS_NL_2024_extern.gpkg,2026:IBIS_NL_2026_20261012.gpkg'
+			+ ';stacked_years=2016,2017,2018,2019,2021,2022,2023,2024,2026'
+			+ ';vol_fraction=' + string(/ModelParameters/Werken/BedrijfsterreinUitgegevenFractieAlsVolBeschouwen)
+			+ ';uitgifte_rule=' + Uitgifte_Versie
+			+ ';admin_grid='   + /ModelParameters/Advanced/AdminDomain_ref
+			+ ';grid_size='    + string(AdminDomain/gridsize)
+			+ ';study_area='   + /ModelParameters/StudyArea
+		, Descr = "De volledige lijst invoeren die de tif bepaalt, ook de waarden die al in de bestandsnaam zitten. vol_fraction is de drempel waarboven een terrein op de uitgegeven fractie als vol telt; het
+				vol-veld uit IBIS telt daarnaast altijd mee. De uitgiftekolommen waarop de fractie rust verschillen per jaargang en zitten via ibis_year en ibis_sources in de fingerprint, de rekenregel erop via
+				uitgifte_rule. admin_grid vangt
+				dat een andere resolutie van AdminDomain een ander bestand onder dezelfde naam zou opleveren.";
+
+		container            Decoupling_IsVol_grid                := /Templates/DecoupledFile_T(FileName_IsVol_grid, Fingerprint_IsVol_grid, 'Write_IsVol_grid');
+
+		attribute<bool>      Write_IsVol_grid       (AdminDomain) := Calc_IsVol_grid, StorageName = "=Decoupling_IsVol_grid/StorageFile", StorageType = "tif", Descr = "Schrijft de kaart eenmalig als tif, zonder zijbestand; dat volgt via Make_IsVol_grid.";
+		attribute<bool>      Make_IsVol_grid        (AdminDomain) := Write_IsVol_grid, ExplicitSuppliers = "Decoupling_IsVol_grid/Write_Fingerprint", Descr = "Maakt het bestand en daarna het zijbestand. Vraag dit item en niet Write_IsVol_grid, want alleen langs deze weg ontstaat de fingerprint (#837).";
+		attribute<bool>      Read_IsVol_grid        (AdminDomain) : StorageName = "=Decoupling_IsVol_grid/StorageFile", StorageType = "tif", StorageReadOnly = "TRUE";
+		attribute<bool>      IsVol_grid             (AdminDomain) :=
+			=	!/ModelParameters/BaseDataOntkoppeld ? 'Calc_IsVol_grid'
+			:	Decoupling_IsVol_grid/MayReuse       ? 'Read_IsVol_grid'
+			:	                                       'Make_IsVol_grid'
+		, Descr = "Ligt de cel van 25 meter op een IBIS-werklocatie die als vol telt, op het vol-veld of op de uitgegeven fractie boven de drempel. Drie standen: niet ontkoppeld rekent door zonder
+				tussenbestand, ontkoppeld met een geldige fingerprint leest de tif, ontkoppeld zonder geldige fingerprint rekent en schrijft in een keer, inclusief het zijbestand.
+				Decoupling_IsVol_grid/Explanation zegt waarom een bestand wel of niet hergebruikt wordt.";
 		
 		//Bestaande vergunde bedrijvigheid: de terreintypen waar nieuwe industrie, bouw of logistiek verdichting van bestaand gebruik is en geen nieuw milieuconflict oplevert. Retail-, onderwijs- en zorglocaties tellen hier bewust niet mee, en een cel buiten elk terrein is null en dus FALSE.
 		attribute<bool>      Calc_IsBedrijfsmatigTerrein (AdminDomain) := Type_Per_AdminDomain == /Classifications/Grondgebruik/IBIS/V/Bedrijventerrein
