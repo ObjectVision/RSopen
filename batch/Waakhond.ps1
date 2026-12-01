@@ -47,15 +47,24 @@
  RijRemMeetSeconden seconden het eigen geheugen van dat proces, zoals de rij het meet, en de commit van de
  machine. Hij stopt de run op zijn PID:
    - als het eigen geheugen boven RijRemFactor keer de claim komt;
-   - als de commit van de machine boven RijMaxCommitGB komt en deze run van de lopende runs in de rij het verst
-     boven zijn claim zit (eigen geheugen min claim, in GB). Een run die binnen zijn claim blijft, stopt dus nooit
-     zolang een andere erboven zit; blijven ze allemaal binnen hun claim, dan stopt de run die het dichtst tegen
-     zijn claim aan zit. Is een andere run al door zijn rem gestopt maar nog niet weg, dan wacht de rem die af.
+   - als de commit van de machine boven RijMaxCommitAandeel keer de commitlimiet komt en deze run van de lopende
+     runs in de rij het verst boven zijn claim zit (eigen geheugen min claim, in GB). Een run die binnen zijn claim
+     blijft, stopt dus nooit zolang een andere erboven zit; blijven ze allemaal binnen hun claim, dan stopt de run
+     die het dichtst tegen zijn claim aan zit. Is een andere run al door zijn rem gestopt maar nog niet weg, dan
+     wacht de rem die af.
  Een GeoDMS-proces zonder claim (een GUI, Hestia, een meting uit de shell) kan de rem niet stoppen; het telt
  alleen mee in de commit. Eens per minuut meten, zoals de waakhond, is te traag: dezelfde dag groeide een andere
  meting in 3 minuten tot boven 150 GB. De reden komt als [E]-regel onder het log. RunAllocatie.ps1 en
  RunIndicatoren.ps1 starten een stap die de rem stopte niet opnieuw, want hij groeit dan weer tot dezelfde grens;
  geef hem een hogere claim.
+ De commitlimiet is wat Windows bij elke meting meldt: het fysieke geheugen plus de pagefile. Op OVSRV08, met een
+ commitlimiet van 616 GB, ligt de grens zo op 540 GB, zoals de coordinatie aanhield; op een machine met een grotere
+ pagefile ligt hij hoger. Een vaste grens past niet op elke machine: op OVSRV09, met een commitlimiet van 811 GB,
+ kwam de machine op 1 december 2026 in een landelijke run op 556 GB commit, terwijl die run met 209 GB eigen
+ geheugen binnen zijn claim van 350 GB bleef; een grens van 540 GB had hem gestopt. Een pagefile die Windows zelf
+ beheert, groeit pas als de commit de limiet nadert, en de rem stopt een run voordat het zover is; geef een machine
+ voor landelijke runs dus een pagefile met een vaste grootte. RunAllocatie.ps1 en RunIndicatoren.ps1 zetten de
+ grens bij hun start in het log.
 
  DE LOCALDATA
  Test-LocalData stopt een script voor zijn eerste GeoDmsRun als -LocalData een andere map is dan die waar GeoDMS
@@ -66,9 +75,9 @@
 # Hoe vaak de waakhond kijkt, in seconden.
 $WaakhondMeetSeconden = 60
 
-# De gedeelde rij: de map met de claims; het budget voor de som van de pieken in GB, onder RijMaxCommitGB; de
-# GeoDMS-processen die zonder claim meetellen met hun eigen geheugen; en hoe vaak een wachtende claim opnieuw kijkt, in
-# seconden.
+# De gedeelde rij: de map met de claims; het budget voor de som van de pieken in GB, onder de grens van de geheugenrem
+# op OVSRV08; de GeoDMS-processen die zonder claim meetellen met hun eigen geheugen; en hoe vaak een wachtende claim
+# opnieuw kijkt, in seconden.
 $RijStandaardMap = 'C:\LocalData\Coordinatie\rij'
 $RijBudgetGB     = 480
 $RijProcesNamen  = @('GeoDmsRun', 'GeoDmsGuiQt')
@@ -79,12 +88,12 @@ $RijKleinGB      = 40
 # Hoe vaak een claim die blijft wachten dat opnieuw in het log zet, in minuten; een verandering in wie er voor gaat
 # meldt hij meteen.
 $RijMeldMinuten  = 15
-# De geheugenrem (zie de kop): boven hoeveel keer zijn claim het eigen geheugen een run stopt; boven welke commit van de
-# machine in GB hij de run stopt die het verst boven zijn claim zit, de grens die de coordinatie aanhoudt op een
-# commitlimiet van 616 GB; en hoe vaak hij meet, in seconden.
-$RijRemFactor       = 1.25
-$RijMaxCommitGB     = 540
-$RijRemMeetSeconden = 5
+# De geheugenrem (zie de kop): boven hoeveel keer zijn claim het eigen geheugen een run stopt; boven welk deel van de
+# commitlimiet de commit van de machine moet komen voordat hij de run stopt die het verst boven zijn claim zit, de
+# verhouding van de 540 GB die de coordinatie aanhield op de 616 GB van OVSRV08; en hoe vaak hij meet, in seconden.
+$RijRemFactor        = 1.25
+$RijMaxCommitAandeel = 540 / 616
+$RijRemMeetSeconden  = 5
 
 # Een eigen keten die dit bestand inleest zonder Write-Regel te kennen, krijgt dezelfde vorm als de scripts.
 if (-not (Get-Command Write-Regel -CommandType Function -ErrorAction SilentlyContinue)) {
@@ -270,6 +279,26 @@ function Get-RijStand {
     }
 }
 
+function Get-RijCommit {
+    # De commit en de commitlimiet van de machine in GB, zoals Windows ze nu meldt, en de grens van de geheugenrem:
+    # RijMaxCommitAandeel keer de limiet, afgerond op hele GB. Geeft niets terug als Windows ze niet geeft.
+    $os = Get-CimInstance Win32_OperatingSystem -Property TotalVirtualMemorySize, FreeVirtualMemory -ErrorAction SilentlyContinue
+    if (-not $os) { return $null }
+    $limietGB = $os.TotalVirtualMemorySize / 1MB
+    return [pscustomobject]@{
+        CommitGB = ($os.TotalVirtualMemorySize - $os.FreeVirtualMemory) / 1MB
+        LimietGB = $limietGB
+        GrensGB  = [math]::Round($RijMaxCommitAandeel * $limietGB)
+    }
+}
+
+function Format-RijRem {
+    # De grens van de geheugenrem op deze machine, voor de regel over de rij waarmee een script begint.
+    $c = Get-RijCommit
+    if (-not $c) { return 'geheugenrem: commitlimiet onbekend' }
+    return ('geheugenrem boven {0} van {1:N0} GB commit' -f $c.GrensGB, $c.LimietGB)
+}
+
 function Test-RijRem {
     # Een meting van de geheugenrem (zie de kop): geeft leeg terug als de run door mag, en anders de reden om hem te stoppen.
     # Plek is wat Wait-RijPlek teruggaf, Proces de lopende GeoDmsRun, en Staat onthoudt wanneer hij voor het laatst meldde
@@ -282,10 +311,10 @@ function Test-RijRem {
         return ("geheugenrem: {0:N1} GB eigen geheugen, meer dan {1} keer de claim van {2} GB; PID {3} gestopt. Heeft deze stap echt zoveel nodig, geef hem dan een hogere claim (-RijPiekGB)" -f
             $eigenGB, $RijRemFactor, $piekGB, $Proces.Id)
     }
-    $os = Get-CimInstance Win32_OperatingSystem -Property TotalVirtualMemorySize, FreeVirtualMemory -ErrorAction SilentlyContinue
-    if (-not $os) { return '' }
-    $commitGB = ($os.TotalVirtualMemorySize - $os.FreeVirtualMemory) / 1MB
-    if ($commitGB -le $RijMaxCommitGB) { return '' }
+    $machine = Get-RijCommit
+    if (-not $machine) { return '' }
+    $commitGB = $machine.CommitGB
+    if ($commitGB -le $machine.GrensGB) { return '' }
 
     # Boven de grens stopt alleen de run die het verst boven zijn claim zit, en een stop die al loopt gaat voor; wie dat is,
     # staat in de rij. Lukt het lezen niet, dan probeert hij het bij de volgende meting opnieuw.
@@ -308,7 +337,7 @@ function Test-RijRem {
     if (-not $deze) {
         if (-not $Staat.Gemeld -or ((Get-Date) - $Staat.Gemeld).TotalMinutes -ge $RijMeldMinuten) {
             $waarom = if ($bezig.Count -gt 0) { "de rem stopt al $(& $beschrijf $bezig[0])" } elseif ($verst) { "$(& $beschrijf $verst) zit verder boven zijn claim" } else { 'de rij is niet te lezen' }
-            Write-Regel ("rem       : de machine staat op {0:N1} GB commit, boven {1} GB, maar {2} loopt door: {3}" -f $commitGB, $RijMaxCommitGB, $Plek.Claim.wat, $waarom)
+            Write-Regel ("rem       : de machine staat op {0:N1} GB commit, boven {1} GB, maar {2} loopt door: {3}" -f $commitGB, $machine.GrensGB, $Plek.Claim.wat, $waarom)
             $Staat.Gemeld = Get-Date
         }
         return ''
@@ -316,8 +345,8 @@ function Test-RijRem {
     $anderen = @($lopend | Where-Object { $_.Bestand -ne $Plek.Bestand } | ForEach-Object { & $beschrijf $_ })
     $naast = if ($anderen.Count -gt 0) { "verder in de rij: $($anderen -join '; ')" } else { 'er loopt geen andere run in de rij' }
     $plaats = if ($eigenGB -gt $piekGB) { 'het verst boven zijn claim' } else { 'het dichtst tegen zijn claim aan, en geen run zit erboven' }
-    return ("geheugenrem: de machine staat op {0:N1} GB commit, boven de grens van {1} GB, en deze run zit met {2:N1} GB eigen geheugen tegen een claim van {3} GB {4} ({5}); PID {6} gestopt" -f
-        $commitGB, $RijMaxCommitGB, $eigenGB, $piekGB, $plaats, $naast, $Proces.Id)
+    return ("geheugenrem: de machine staat op {0:N1} GB commit, boven de grens van {1} GB bij een commitlimiet van {2:N0} GB, en deze run zit met {3:N1} GB eigen geheugen tegen een claim van {4} GB {5} ({6}); PID {7} gestopt" -f
+        $commitGB, $machine.GrensGB, $machine.LimietGB, $eigenGB, $piekGB, $plaats, $naast, $Proces.Id)
 }
 
 function Invoke-GeoDmsRun {
