@@ -102,10 +102,10 @@ container Allocatie
 	attribute<Bool>              OmvangBasis                   (AdminDomain) := Cleaned || (BestaandGroenVoorOmvang && !IsDefined(per_SectorxSubsector_recoll))
 	, Descr = "De cellen waarop de districten voor de minimale omvang bepaald worden: wat de breedte-eis haalt, plus bij stedelijk groen het bestaande groen en water, zodat een park dat aan een bestaand park of een watergang grenst diens omvang meekrijgt. Een cel die deze iteratie alloceert telt alleen als hij de breedte-eis haalt.";
 
-	unit<uint32> VindAangeslotenCellen := district_8(OmvangBasis), Descr = "Districten van aaneengesloten gealloceerde cellen."
+	container VindAangeslotenCellen: Descr = "De minimale clusteromvang: de oppervlakte van het aaneengesloten stuk van OmvangBasis waartoe een cel behoort, en of dat stuk groot genoeg is."
 	{
-		attribute<ha>   Oppervlakte                (AdminDomain) := (pcount(Districts)[float32] * AdminDomain/NrHaPerCell)[Districts];
-		attribute<bool> IsNonGroup                 (AdminDomain) := !OmvangBasis && Oppervlakte == const(max(Oppervlakte), AdminDomain) && max(Oppervlakte) >= 0.5f * rdc_meter/areaal, Descr = "Het grootste district als het de helft van het gebied beslaat: de achtergrond van niet-gealloceerde cellen. Alleen een district buiten OmvangBasis kan dat zijn, zodat een groot aaneengesloten stelsel van bestaand groen en water bij stedelijk groen niet als achtergrond geldt.";
+		container       Cluster                                  := Templates/Allocatie/ClusterOppervlakte_T(OmvangBasis);
+		attribute<ha>   Oppervlakte                (AdminDomain) := Cluster/Oppervlakte, Descr = "De oppervlakte van het aaneengesloten stuk van OmvangBasis waartoe de cel behoort, en 0 buiten OmvangBasis.";
 		
 		parameter<bool> IsWaterbergingSector                     := lowercase(sector_name) == lowercase('waterberging');
 		attribute<bool> IsWoonkern                 (AdminDomain) := /BaseData/Grondgebruik/BRT/IsWoonkern/Per_AdminDomain;
@@ -114,15 +114,15 @@ container Allocatie
 		parameter<bool> HeeftGeenMinimumGroepsgrootte            := =IsWaterbergingSector ? 'FALSE' : '!IsDefined(Minimum_alloc_group_size_Buitenstedelijk)', Descr = "Sectoren zonder minimum groepsgrootte (i.e. wind, met null_f in Advanced) alloceren losse cellen; de groepsgroottetoets is dan niet van toepassing.";
 		
 		attribute<bool> IsAllocGroupLargeEnough_Generiek (AdminDomain) := ../IsZonderVormtoets || (IsWoonkern
-		                                                                  ? Oppervlakte >= Minimum_alloc_group_size_Binnenstedelijk && NOT(IsNonGroup)
-		                                                                  : Oppervlakte >= Minimum_alloc_group_size_Buitenstedelijk && NOT(IsNonGroup)), Descr = "Waar de vormtoets niet geldt altijd waar (../IsZonderVormtoets, #869).";
-		attribute<bool> IsAllocGroupLargeEnough_Waterberging (AdminDomain) := ='Oppervlakte >= ModelParameters/Advanced/Minimum_alloc_group_size_Waterberging && NOT(IsNonGroup)';
+		                                                                  ? Oppervlakte >= Minimum_alloc_group_size_Binnenstedelijk
+		                                                                  : Oppervlakte >= Minimum_alloc_group_size_Buitenstedelijk), Descr = "Waar de vormtoets niet geldt altijd waar (../IsZonderVormtoets, #869).";
+		attribute<bool> IsAllocGroupLargeEnough_Waterberging (AdminDomain) := ='Oppervlakte >= ModelParameters/Advanced/Minimum_alloc_group_size_Waterberging';
 		attribute<bool> IsAllocGroupLargeEnough    (AdminDomain) := =IsWaterbergingSector ? 'IsAllocGroupLargeEnough_Waterberging' : HeeftGeenMinimumGroepsgrootte ? 'const(TRUE, AdminDomain)' : 'IsAllocGroupLargeEnough_Generiek';
 		
-		attribute<bool> IsAfgewezen_Generiek       (AdminDomain) := Cleaned && IsDefined(per_SectorxSubsector_recoll) && !../IsZonderVormtoets && (IsWoonkern //Cleaned-conditie: alleen daadwerkelijk gealloceerde cellen afwijzen; anders worden ook kleine niet-gealloceerde gaten (FALSE-districten) cumulatief uitgesloten (#594). De extra conditie op per_SectorxSubsector_recoll houdt cellen uit eerdere iteraties van dit zichtjaar buiten de afwijzing, want Gealloceerd_Basis telt die mee voor de districten.
-		                                                            ? Oppervlakte < Minimum_alloc_group_size_Binnenstedelijk && NOT(IsNonGroup)
-		                                                            : Oppervlakte < Minimum_alloc_group_size_Buitenstedelijk && NOT(IsNonGroup));
-		attribute<bool> IsAfgewezen_Waterberging   (AdminDomain) := ='Cleaned && IsDefined(per_SectorxSubsector_recoll) && Oppervlakte < ModelParameters/Advanced/Minimum_alloc_group_size_Waterberging && NOT(IsNonGroup)';
+		attribute<bool> IsAfgewezen_Generiek       (AdminDomain) := Cleaned && IsDefined(per_SectorxSubsector_recoll) && !../IsZonderVormtoets && (IsWoonkern //Cleaned-conditie: alleen cellen die de erosie en dilatie overleven worden hier op hun clusteromvang afgewezen; de andere wijst IsAfgewezen_dmv_Morfologie af (#594). De extra conditie op per_SectorxSubsector_recoll houdt cellen uit eerdere iteraties van dit zichtjaar buiten de afwijzing, want Gealloceerd_Basis telt die mee voor de districten.
+		                                                            ? Oppervlakte < Minimum_alloc_group_size_Binnenstedelijk
+		                                                            : Oppervlakte < Minimum_alloc_group_size_Buitenstedelijk);
+		attribute<bool> IsAfgewezen_Waterberging   (AdminDomain) := ='Cleaned && IsDefined(per_SectorxSubsector_recoll) && Oppervlakte < ModelParameters/Advanced/Minimum_alloc_group_size_Waterberging';
 		attribute<bool> IsAfgewezen                (AdminDomain) := =IsWaterbergingSector ? 'IsAfgewezen_Waterberging' : HeeftGeenMinimumGroepsgrootte ? 'const(FALSE, AdminDomain)' : 'IsAfgewezen_Generiek';
 	}
 	
@@ -132,7 +132,7 @@ attribute<bool>              IsAfgewezen             (CompactedAdminDomain) := c
 	
 attribute<bool>              IsAfgewezen_Cumulatief  (CompactedAdminDomain):= = Context/IsFirstIter ? 'IsAfgewezen' : Context/PrevItername+'/Allocatie/IsAfgewezen_Cumulatief || IsAfgewezen', Descr = "Cumulatieve afwijzing over iteraties.";
 	
-attribute<Sector/xSubsector> per_SectorxSubsector    (CompactedAdminDomain) := IsDefined(per_SectorxSubsector_initial) && IsAllocGroupLargeEnough && !IsAfgewezen ? per_SectorxSubsector_initial : null_b, Descr = "SectorxSubsector na de vormtoets: de groep is groot genoeg en de cel is in deze iteratie niet afgewezen. De tweede eis is nodig voor een cel zonder breedte in een ingesloten stuk dat groot genoeg is, want IsAllocGroupLargeEnough kijkt voor zo'n cel naar dat stuk.";
+attribute<Sector/xSubsector> per_SectorxSubsector    (CompactedAdminDomain) := IsDefined(per_SectorxSubsector_initial) && IsAllocGroupLargeEnough && !IsAfgewezen ? per_SectorxSubsector_initial : null_b, Descr = "SectorxSubsector na de vormtoets: de groep is groot genoeg en de cel is in deze iteratie niet afgewezen. De tweede eis wijst ook af wat de erosie en dilatie niet overleeft (IsAfgewezen_dmv_Morfologie), ook bij een sector zonder minimale clusteromvang.";
 attribute<OP>                per_OP                  (CompactedAdminDomain) := IsDefined(per_OP_initial) && IsAllocGroupLargeEnough && !IsAfgewezen ? per_OP_initial : null_b, Descr = "OP na de vormtoets, zoals per_SectorxSubsector.";
 	
 	
