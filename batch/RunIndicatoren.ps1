@@ -311,7 +311,9 @@ function Test-Invoer {
     # Run4 maakt de BGT-oppervlakken alleen voor de landgebruikskaart en de bergingscapaciteiten alleen voor
     # het domein Water (WriteBasedata/Impl/MakeGroenBruinBlauwVerhard en MakeWaterbergingCapaciteit).
     if ($Domeinen['Landgebruikskaart']) {
-        $eisen += ,@('BaseData\Grondgebruik\BGT\GroenOpp_*.tif',           'BGT groen, bruin, verhard',  '/WriteBasedata/Generate_Run4_IndicatorenData')
+        $eisen += ,@('BaseData\Grondgebruik\BGT\GroenOpp_*.tif',           'BGT groen',                  '/WriteBasedata/Generate_Run4_GroenOpp')
+        $eisen += ,@('BaseData\Grondgebruik\BGT\WaterOpp_*.tif',           'BGT water',                  '/WriteBasedata/Generate_Run4_WaterOpp')
+        $eisen += ,@('BaseData\Grondgebruik\BGT\BruinOpp_*.tif',           'BGT bruin',                  '/WriteBasedata/Generate_Run4_BruinOpp')
     }
     if ($Domeinen['Water']) {
         $eisen += ,@('BaseData\Grondgebruik\BGT\*Capaciteit_*.tif',        'BGT bergingscapaciteiten',   '/WriteBasedata/Generate_Run4_IndicatorenData')
@@ -404,7 +406,7 @@ Write-Regel "config    : $Cfg"
 Write-Regel "profiel   : $Profiel (ModelParameters/Productieprofiel)$(if ($Set -eq 'RuimteVoorWoningbouw') { ', woningbouwset' } else { ', domeinen ' + ((@($Domeinen.Keys | Where-Object { $Domeinen[$_] }) | Sort-Object) -join ', ') })"
 Write-Regel "localdata : $LocalData"
 Write-Regel "varianten : $($Varianten -join ', ')"
-Write-Regel "rij       : $RijSoort, verwachte piek $RijPiekGB GB per stap, budget $RijBudgetGB GB, $(if ($RijMap) { $RijMap } else { $RijStandaardMap })"
+Write-Regel "rij       : $RijSoort, verwachte piek $RijPiekGB GB per stap, budget $RijBudgetGB GB, $(Format-RijRem), $(if ($RijMap) { $RijMap } else { $RijStandaardMap })"
 Write-Regel "zichtjaren: $($Zichtjaren -join ', ')"
 Write-Regel "regio     : $IndicatorRegio$(if ($IndicatorRegio -eq 'Landschappen') { ', de vier landschapsgebieden van #760 na elkaar' })"
 Write-Regel "ketens    : $(if ($Ontkoppeld) { 'ontkoppeld, via tifs per zichtjaar (#824)' } else { 'in een proces, elke export rekent alle voorgaande zichtjaren mee' })"

@@ -57,10 +57,11 @@
       -HerbouwBasedata  Bevestigt dat je de basisdata opnieuw maakt terwijl er al standen staan.
                       Zonder deze schakelaar weigert het script dat, omdat vroege en late zichtjaren
                       dan met verschillende invoer zouden rekenen.
-      -ZonderIndicatorBasedata  Slaat WriteBasedata/Generate_Run4_IndicatorenData over. Run4 volgt de
-                      indicatordomeinen van de projectlijn (ModelParameters/Indicatoren/Domein) maar kent geen
-                      fingerprint, dus zonder deze schakelaar rekent elke basedatastap de BGT-oppervlakken
-                      opnieuw; gebruik hem als die er al staan. RunIndicatoren.ps1 toetst of ze er zijn.
+      -ZonderIndicatorBasedata  Slaat Run4 over: de BGT-oppervlakken groen, water en bruin en
+                      WriteBasedata/Generate_Run4_IndicatorenData. Run4 volgt de indicatordomeinen van de
+                      projectlijn (ModelParameters/Indicatoren/Domein); de kaarten hebben een fingerprint, dus
+                      zonder deze schakelaar maakt een basedatastap alleen wat ontbreekt of verouderd is.
+                      RunIndicatoren.ps1 toetst of ze er zijn.
       -AlleenLandbouw Bevestigt dat alleen de landbouw alloceert. Hoort samen met de schakelaar
                       OntkoppelStedelijkeKlasses op TRUE (zie B); het script toetst dat.
       -DiagnoseNaZichtjaar  Na welke zichtjaren het diagnoseharnas meedraait (ongeveer acht
@@ -485,7 +486,7 @@ Write-Regel "build     : $(Split-Path (Split-Path $Exe -Parent) -Leaf)"
 Write-Regel "config    : $Cfg"
 Write-Regel "localdata : $LocalData"
 Write-Regel "varianten : $($Varianten -join ', ')"
-Write-Regel "rij       : $RijSoort, verwachte piek $RijPiekGB GB per stap, budget $RijBudgetGB GB, $(if ($RijMap) { $RijMap } else { $RijStandaardMap })"
+Write-Regel "rij       : $RijSoort, verwachte piek $RijPiekGB GB per stap, budget $RijBudgetGB GB, $(Format-RijRem), $(if ($RijMap) { $RijMap } else { $RijStandaardMap })"
 
 Test-LocalData $Cfg $LocalData
 Show-Schakelaars
@@ -537,12 +538,19 @@ if (-not $SkipBasedata) {
     Invoke-Stap 'basedata-run1'        '/WriteBasedata/Generate_Run1'
     Invoke-Stap 'basedata-run2'        '/WriteBasedata/Generate_Run2'
     Invoke-Stap 'basedata-run3'        '/WriteBasedata/Generate_Run3'
-    # Run4 (BGT-oppervlakken en -capaciteiten) is alleen voor de indicatoren en kost ruim een uur, maar
-    # alleen in een projectlijn die de landgebruikskaart of het domein Water levert
-    # (ModelParameters/Indicatoren/Domein); in Standaard en RuimteVoorWoningbouw is hij leeg.
-    # RunIndicatoren.ps1 weigert een export met die domeinen zonder deze bestanden.
-    if ($ZonderIndicatorBasedata) { Write-Regel "overslaan : basedata-indicatoren (-ZonderIndicatorBasedata)" }
-    else { Invoke-Stap 'basedata-indicatoren' '/WriteBasedata/Generate_Run4_IndicatorenData' }
+    # Run4 (BGT-oppervlakken en -capaciteiten) is alleen voor de indicatoren, en alleen in een projectlijn
+    # die de landgebruikskaart of het domein Water levert (ModelParameters/Indicatoren/Domein); in Standaard
+    # en RuimteVoorWoningbouw is hij leeg. RunIndicatoren.ps1 weigert een export met die domeinen zonder deze
+    # bestanden. Groen, water en bruin komen eerst, elk in een eigen proces: samen in een proces passen ze
+    # landelijk niet in het geheugen (#884). Elke kaart heeft een fingerprint, dus een stap waarvan de kaart al
+    # klopt, leest hem alleen en Run4 daarna ook.
+    if ($ZonderIndicatorBasedata) { Write-Regel "overslaan : basedata-groen, -water, -bruin en -indicatoren (-ZonderIndicatorBasedata)" }
+    else {
+        Invoke-Stap 'basedata-groen'       '/WriteBasedata/Generate_Run4_GroenOpp'
+        Invoke-Stap 'basedata-water'       '/WriteBasedata/Generate_Run4_WaterOpp'
+        Invoke-Stap 'basedata-bruin'       '/WriteBasedata/Generate_Run4_BruinOpp'
+        Invoke-Stap 'basedata-indicatoren' '/WriteBasedata/Generate_Run4_IndicatorenData'
+    }
     Test-Dictionaries
 } else {
     Test-Invoer 'basedata'

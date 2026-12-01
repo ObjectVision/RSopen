@@ -81,6 +81,24 @@ Zo kwam op 2026-09-11 (#823) de tabel `Tabellen/PerIndeling/Tabel` op de landsch
 
 **Regel:** een expliciete leverancier is een data-item (een kolom van de tabel, de kaart zelf), nooit de unit of container, tenzij je bewust alles eronder wilt bijwerken. Aliascontainers naar zware bronnen (`container BronRiv := ...`) maken het bereik van zo'n wandeling onvoorspelbaar; wie een unit toch als leverancier gebruikt moet de boom eronder kennen tot achter elke alias.
 
+## ExplicitSuppliers legt geen volgorde vast
+
+Een expliciete leverancier wordt bijgewerkt, maar het item zelf wacht er niet op: GeoDMS rekent het item en zijn expliciete leverancier tegelijk. Een reeks stappen die na elkaar moet om het geheugen te begrenzen, zoals de banden van een groot raster, loopt zo toch tegelijk. Gemeten op 1 december 2026 (#884) met GeoDms20.30.0.m: de acht banden van de landelijke waterkaart op 2,5 meter begonnen in dezelfde seconde, met de expliciete leverancier eerst op het eindresultaat van de vorige band en daarna op het eerste zware item van de band; de geheugenrem stopte het proces bij 87 en 73 GB.
+
+Een volgorde houdt wel als de stap het resultaat van de vorige als data leest. `OppervlakPerCel_Dicht_T` in `BaseData/Grondgebruik/BGT.dms` laat elke band `IsDefined(sum(<vorige band>/Resultaat))` opnemen in de selectie van zijn vlakken en in zijn koppeling naar AdminDomain; de landelijke groenkaart in 30 banden bleef zo rond 17 GB en kostte 76 s. Zet de controle op een afgeleide nul en niet op de voorwaarde zelf (zie hieronder over `IntegrityCheck = "This"`), en laat die nul in de rekengraaf meetellen, anders vuurt hij niet.
+
+## Twee bandketens in een aanvraag passen niet waar een past
+
+Een keten van banden die elk op de vorige wachten blijft in zijn eigen geheugen. Twee of meer van zulke ketens in een aanvraag doen dat niet: het geheugen loopt dan door tot de rem, ook als de ketens op elkaar wachten. Gemeten op 1 december 2026 (#884) met GeoDms20.30.0.m, landelijk met de BGT-oppervlakken op 2,5 meter:
+
+| Wat in een aanvraag | Hoogste geheugen | Rekentijd |
+|---|---|---|
+| groen, water of bruin alleen | 21 tot 23 GB, rond 17 GB in de banden | 72 tot 76 s |
+| groen, water en bruin samen | boven 112 GB, gestopt | |
+| de tien groepen van de EvidentBenutKaart | boven 117 GB, gestopt | |
+
+Geprobeerd zonder effect: de kaarten op elkaar laten wachten per kaart en per band, het eerste raster van een wachtende band ook laten wachten, en de budgetvlag `/SB30000`. Een wachtende band hield per band ongeveer de omvang van `id()` van zijn raster vast. Wat wel werkt: elke kaart in een eigen proces. Zo maakt `batch/RunAllocatie.ps1` de kaarten groen, water en bruin elk in een eigen stap voor Run4, en Run4 leest ze daarna via hun fingerprint.
+
 ## Een StorageName die niemand opvraagt schrijft niets
 
 GeoDmsRun schrijft alleen een storage-item dat wordt opgevraagd of in de keten van een opgevraagd item zit. Een item met een `StorageName` dat in geen enkele `Generate`-lijst voorkomt en nergens als leverancier dient, bestaat dus wel in de boom, maar het bestand ontstaat nooit. Er komt geen waarschuwing, want er is niets mis: niemand heeft erom gevraagd.
