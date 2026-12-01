@@ -87,17 +87,24 @@ Een expliciete leverancier wordt bijgewerkt, maar het item zelf wacht er niet op
 
 Een volgorde houdt wel als de stap het resultaat van de vorige als data leest. `OppervlakPerCel_Dicht_T` in `BaseData/Grondgebruik/BGT.dms` laat elke band `IsDefined(sum(<vorige band>/Resultaat))` opnemen in de selectie van zijn vlakken en in zijn koppeling naar AdminDomain; de landelijke groenkaart in 30 banden bleef zo rond 17 GB en kostte 76 s. Zet de controle op een afgeleide nul en niet op de voorwaarde zelf (zie hieronder over `IntegrityCheck = "This"`), en laat die nul in de rekengraaf meetellen, anders vuurt hij niet.
 
-## Twee bandketens in een aanvraag passen niet waar een past
+## Een gedeelde tussenuitkomst blijft staan tot de laatste afnemer
 
-Een keten van banden die elk op de vorige wachten blijft in zijn eigen geheugen. Twee of meer van zulke ketens in een aanvraag doen dat niet: het geheugen loopt dan door tot de rem, ook als de ketens op elkaar wachten. Gemeten op 1 december 2026 (#884) met GeoDms20.30.0.m, landelijk met de BGT-oppervlakken op 2,5 meter:
+GeoDMS rekent een expressie die op meer plekken gelijk is een keer uit en deelt de uitkomst, ook tussen items die verder niets met elkaar te maken hebben. Die uitkomst blijft in het geheugen tot de laatste afnemer haar heeft gebruikt. Rekenen de afnemers tegelijk, dan kost dat niets extra. Rekent de een lang na de ander, dan staat alles wat de eerste met de tweede deelt al die tijd in het geheugen. Dat geldt ook voor twee items in een aanroep van GeoDmsRun: het tweede item houdt vanaf het begin vast wat het met het eerste deelt. Een wachtvoorwaarde, een PhaseContainer of de budgetvlag `/SB30000` helpen dan niet, want die regelen alleen de volgorde, en de latere afnemer heeft de uitkomst nog nodig.
 
-| Wat in een aanvraag | Hoogste geheugen | Rekentijd |
-|---|---|---|
-| groen, water of bruin alleen | 21 tot 23 GB, rond 17 GB in de banden | 72 tot 76 s |
-| groen, water en bruin samen | boven 112 GB, gestopt | |
-| de tien groepen van de EvidentBenutKaart | boven 117 GB, gestopt | |
+Gemeten op 1 december 2026 met GeoDms20.30.0.m, in een los voorbeeld zonder data met ketens van dertig banden van 50 miljoen cellen, waarin elke band op de vorige wacht. Ketens A en B hebben dezelfde banden.
 
-Geprobeerd zonder effect: de kaarten op elkaar laten wachten per kaart en per band, het eerste raster van een wachtende band ook laten wachten, en de budgetvlag `/SB30000`. Een wachtende band hield per band ongeveer de omvang van `id()` van zijn raster vast. Wat wel werkt: elke kaart in een eigen proces. Zo maakt `batch/RunAllocatie.ps1` de kaarten groen, water en bruin elk in een eigen stap voor Run4, en Run4 leest ze daarna via hun fingerprint.
+| Wat er rekent | Hoogste eigen geheugen |
+|---|---|
+| keten A alleen | 0,86 GB |
+| A en B tegelijk in een item | 1,85 GB |
+| A en B als twee items na elkaar in een aanroep | 12,3 GB |
+| A en B in een item, waarin B op A wacht | 12,3 GB |
+| A en daarna een keten met banden die een kolom smaller zijn | 0,89 GB |
+| A en B als twee items na elkaar, met de reparatie hieronder | 0,88 GB |
+
+Zo ging het bij #884 met de BGT-oppervlakken. `OppervlakPerCel_Dicht_T` in `BaseData/Grondgebruik/BGT.dms` rekent een landelijke kaart op 2,5 meter in dertig banden van 500 miljoen cellen, en groen, water en bruin hebben dezelfde banden. De rij en kolom van elke cel, `PointRow(id(Raster_2_5m))` en `PointCol(id(Raster_2_5m))`, waren daardoor in de drie kaarten dezelfde expressie, samen 3,7 GB per band, en groen, water en bruin na elkaar in een proces liepen boven de 112 GB. `id()` zelf houdt GeoDMS niet vast, alleen wat eruit wordt afgeleid.
+
+De reparatie is de eerste bewerking op de gedeelde invoer per afnemer laten verschillen. Het sjabloon telt de nul waarmee een band op de vorige wacht bij de celcoördinaten op, `id(Raster_2_5m) + point_yx(Nul, Nul)`, en laat de eerste band op de vlakken van zijn eigen kaart wachten in plaats van op `TRUE`, want ook een constante nul is in elke kaart dezelfde expressie. Een nul in de deler, `PointRow(id(Raster_2_5m)) / (Factor + Nul)`, hielp niet: de rij zelf bleef gedeeld. Groen, water en bruin na elkaar in een proces kwamen landelijk zo uit op 17,7 GB, met dezelfde kaarten tot op het laatste cijfer, en `batch/RunAllocatie.ps1` maakt ze daarom samen in een stap. Het gedrag is gemeld in ObjectVision/GeoDMS#1419, met het voorbeeld zonder data erbij.
 
 ## Een StorageName die niemand opvraagt schrijft niets
 
