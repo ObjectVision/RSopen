@@ -60,6 +60,8 @@ Gemeten op 2026-09-16 met GeoDms20.17.0.m, op de code van #824 in een kopie met 
 
 Op een gedeelde LocalData is zo'n toets dus een schrijvende run; zie Toetsen terwijl een ander draait.
 
+In GeoDms20.30.0.m geldt het omgekeerde voor een item zonder opslag en zonder expliciete leveranciers: GeoDmsRun lost het op maar rekent het niet uit. Gemeten op 1 december 2026 (#884): een som over een landelijk raster en het resultaat van een band van een BGT-oppervlak kwamen opgevraagd terug in 0 s, zonder enige rekentijd of geheugen, en dezelfde som als `parameter<String>` met `StorageType = "str"` rekende wel, en schreef het bestand. Een `'Ready'`-trigger met `ExplicitSuppliers`, zoals de Generate-items van WriteBasedata, werkt nog wel. Wil je in 20.30 een tussenstap meten, hang er dan een klein tekstbestand aan en vraag dat op.
+
 ### Een meting naast een allocatie leest alleen geschreven kaarten
 
 Een meting op een gedraaide stand leest alleen wat de allocatie heeft weggeschreven: `ReadStand` of `ReadStand_Compacted` van het zichtjaar, of een losse tif met `StorageReadOnly`. Een item dat de schrijfkant leest, zoals `WriteStand`, `WriteStand_Compacted` of de iteraties onder `Iters/LastIter`, rekent de allocatie van dat zichtjaar opnieuw, ook als de stand er al staat. GeoDMS maakt een te schrijven tif aan het begin van het rekenen opnieuw aan, dus breekt die herberekening af of wordt hij gestopt, dan blijft er een lege kaart achter.
