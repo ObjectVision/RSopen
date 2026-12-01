@@ -10,39 +10,57 @@
 // Wat het model afleidt uit de Basisregistratie Grootschalige Topografie die SourceData/Grondgebruik/BGT inleest (#440).
 //
 // Onderdeel: BaseData: grondgebruik, water en landbouw
-// Herkomst: data via SourceData/Grondgebruik, SourceData/RegioIndelingen; kennis en rekenregels: afleidingen in
-//   RSopen
+// Herkomst: data via SourceData/Grondgebruik; kennis en rekenregels: afleidingen in RSopen
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-container BGT: using = "Units;Classifications;Classifications/Grondgebruik/BGT;Geography;/SourceData/RegioIndelingen"
+container BGT: using = "Units;Classifications;Classifications/Grondgebruik/BGT;Geography"
 , Descr = "Wat het model uit de BGT afleidt: de gemiddelde verharding en de fracties groen, water, bruin en verhard per BGT-klasse, de oppervlakken groen, water, bruin, verhard en exogeen per cel, de bergingscapaciteiten van de piekbuiberging en
 			de selecties met buffers voor de windrestricties en de zeef. Het inlezen van de BGT staat in SourceData/Grondgebruik/BGT (#440)."
 {
 	container Verharding_Impl
-	: Descr = "De gemiddelde verharding per BGT-klasse uit de Copernicus-verhardingskaart, als ontkoppeld bestand in LocalData met fingerprint, want de afleiding (DetermineSoilSealing per provincie)
-				is zwaar en de uitkomst hangt alleen af van de BGT-levering, het kaartjaar van de verhardingskaart, het studiegebied en de klassenlijst. Het model maakt het bestand zelf voor elk
-				studiegebied waarvoor het ontbreekt. De attributen staan op /Classifications/Grondgebruik/BGT/Classes zelf en niet op de unit Classes hieronder: de mmd schrijft de naam van zijn domein in zijn woordenboek, en zo hangt het bestand niet af van waar de fracties staan."
+	: Descr = "De verharding per BGT-klasse voor heel Nederland, in elk studiegebied dezelfde. Een klasse die de BGT zelf verhard of onverhard noemt krijgt 1 of 0 (Classes/VerhardingBron_rel); voor
+				een gemengde klasse meet de Copernicus-verhardingskaart het verharde aandeel van haar vlakken. Alleen de vlakken van de gemengde klassen gaan door de kaart, in een doorgang
+				(VerhardingPerVlak_T). ModelParameters/Advanced/VerhardingPerKlasse_Weging kiest of een vlak meetelt naar zijn oppervlak of elk vlak even zwaar. De attributen
+				staan op /Classifications/Grondgebruik/BGT/Classes zelf, de unit waarop ook Classes hieronder rust (#884)."
 	{
-		parameter<String>  FileName                  := '%LocalDataProjDir%/BaseData/Grondgebruik/BGT/Fractie_Verhard_'+/ModelParameters/BGT_file_date+'_'+/ModelParameters/Advanced/ImperviousnessMapYear+'_'+/ModelParameters/StudyArea+'.mmd', Descr = "Het pad zonder hash; DecoupledFile_T zet de hash erin en geeft het pad door als StorageFile.";
-		parameter<String>  Fingerprint               :=
+		parameter<String>  KaartPad     := '/SourceData/Grondgebruik/Imperviousness_Map/'+/ModelParameters/Advanced/ImperviousnessMapYear+'_5m_NL', Descr = "De verhardingskaart van het jaar in ModelParameters/Advanced/ImperviousnessMapYear, op het landelijke raster van 5 meter.";
+		parameter<String>  Regel_Versie := '884', Descr = "Versiesleutel van de afleiding hieronder en van VerhardingPerVlak_T, met het issue van de laatste wijziging; hij zit via Fingerprint in de fingerprint van de capaciteitskaarten, dus verander hem mee met de regel.";
+		parameter<String>  Fingerprint  :=
 			  'bgt_date='             + /ModelParameters/BGT_file_date
 			+ ';imperviousness_year=' + /ModelParameters/Advanced/ImperviousnessMapYear
-			+ ';study_area='          + /ModelParameters/StudyArea
-			+ ';classes='             + AsList(Classes/name, ',')
-		, Descr = "De invoeren die het bestand bepalen, ook de waarden die al in de naam zitten; de klassenlijst omdat het bestand per klasse een waarde heeft en een verschoven lijst de waarden stil zou verwisselen.";
-		container          Decoupling_Avg_Verharding := /Templates/DecoupledFile_T(FileName, Fingerprint, 'Write_Avg_Verharding');
+			+ ';rule='                + Regel_Versie
+			+ ';weighting='           + /ModelParameters/Advanced/VerhardingPerKlasse_Weging
+			+ ';classes='             + AsList(/Classifications/Grondgebruik/BGT/Classes/name, ',')
+			+ ';sources='             + AsList(/Classifications/Grondgebruik/BGT/VerhardingBron/name[/Classifications/Grondgebruik/BGT/Classes/VerhardingBron_rel], ',')
+		, Descr = "Wat de verharding per klasse bepaalt, voor de fingerprint van de capaciteitskaarten in IsDefinedAndNotNoData: de levering, het kaartjaar, de regel, de weging, de klassenlijst en
+					per klasse de bron van de verharding. Alleen parameters en klassenkenmerken, want de keuze tussen lezen en maken van die kaarten staat in een meta-expressie (#769).";
 
-		attribute<float32> Calc_Avg_Verharding (/Classifications/Grondgebruik/BGT/Classes) := ='union_data(/Classifications/Grondgebruik/BGT/Classes, '+AsItemList('IsDefinedAndNotNoData/MakeLosseCat/'+Classes/Class_name+'/DetermineSoilSealing_PerProv/Avg_Verharding_Total')+')';
-		attribute<float32> Write_Avg_Verharding (/Classifications/Grondgebruik/BGT/Classes) := Calc_Avg_Verharding, StorageName = "=Decoupling_Avg_Verharding/StorageFile", Descr = "Schrijft het bestand eenmalig, zonder zijbestand; dat volgt via Make_Avg_Verharding.";
-		attribute<float32> Make_Avg_Verharding (/Classifications/Grondgebruik/BGT/Classes) := Write_Avg_Verharding, ExplicitSuppliers = "Decoupling_Avg_Verharding/Write_Fingerprint", Descr = "Maakt het bestand en daarna het zijbestand. Vraag dit item en niet Write_Avg_Verharding, want alleen langs deze weg ontstaat de fingerprint (#837).";
-		Template Read_Avg_Verharding_T
+		attribute<Bool>    IsGemeten (/Classifications/Grondgebruik/BGT/Classes) := /Classifications/Grondgebruik/BGT/Classes/VerhardingBron_rel == /Classifications/Grondgebruik/BGT/VerhardingBron/V/meting, Descr = "De gemengde klassen, waarvan de verharding uit de kaart komt.";
+
+		unit<UInt32> Vlak := select_with_org_rel(IsGemeten[/SourceData/Grondgebruik/BGT/Enrich/visualisatiecode_rel] || (IsDefined(/SourceData/Grondgebruik/BGT/Enrich/visualisatiecode_rel) && IsGemeten[/SourceData/Grondgebruik/BGT/Enrich/visualisatiecode_rel2]))
+		, Descr = "De vlakken van een gemengde klasse, als hoofdtype of als plustype; het plustype alleen voor een vlak met een bekende hoofdklasse, zoals in IsDefinedAndNotNoData."
 		{
-			attribute<float32> Bestand (/Classifications/Grondgebruik/BGT/Classes) : StorageName = "=Decoupling_Avg_Verharding/StorageFile", StorageReadOnly = "TRUE";
+			attribute<rdc_meter> geometry    (poly) := /SourceData/Grondgebruik/BGT/Enrich/geometry[org_rel];
+			attribute</Classifications/Grondgebruik/BGT/Classes> Hoofdklasse := /SourceData/Grondgebruik/BGT/Enrich/visualisatiecode_rel[org_rel];
+			attribute</Classifications/Grondgebruik/BGT/Classes> Plusklasse  := /SourceData/Grondgebruik/BGT/Enrich/visualisatiecode_rel2[org_rel];
 		}
-		container          Read_Avg_Verharding       := = Decoupling_Avg_Verharding/MayReuse ? 'Read_Avg_Verharding_T()' : '/Templates/Leeg'
-		, Descr = "Leest het eerder weggeschreven bestand terug. Bestaat alleen als het bestand er staat met een kloppende fingerprint, anders is de container leeg (pbl-nl/model-RSopen#53).";
-		attribute<float32> Avg_Verharding0 (/Classifications/Grondgebruik/BGT/Classes) := = Decoupling_Avg_Verharding/MayReuse ? 'Read_Avg_Verharding/Bestand' : 'Make_Avg_Verharding', Descr = "De schakel die Avg_Verharding leest: klopt de fingerprint dan wordt het bestand gelezen, anders wordt er gerekend en geschreven, inclusief het zijbestand.";
+		container          Calc                := VerhardingPerVlak_T(Vlak, Vlak/geometry, KaartPad);
+
+		attribute<Float64> Fractie      (Vlak) := Float64(Calc/Fractie);
+		attribute<Float64> Cellen       (Vlak) := Float64(Calc/AantalCellen);
+		attribute<Float64> Gemeten      (Vlak) := Float64(IsDefined(Calc/Fractie)), Descr = "Een voor een vlak met een verharding, nul voor een vlak zonder cel met een geldige waarde.";
+		attribute<Float64> TeltHoofd    (Vlak) := Float64(IsGemeten[Vlak/Hoofdklasse]), Descr = "Een als de hoofdklasse van het vlak gemengd is.";
+		attribute<Float64> TeltPlus     (Vlak) := Float64(IsDefined(Vlak/Hoofdklasse) && IsGemeten[Vlak/Plusklasse]), Descr = "Een als de plusklasse van het vlak gemengd is en de hoofdklasse bekend.";
+
+		attribute<Float64> Verhard_Klasse  (/Classifications/Grondgebruik/BGT/Classes) := sum(Fractie * Cellen * TeltHoofd, Vlak/Hoofdklasse) + sum(Fractie * Cellen * TeltPlus, Vlak/Plusklasse), Descr = "Het verharde oppervlak van de klasse, in cellen van 5 meter.";
+		attribute<Float64> Cellen_Klasse   (/Classifications/Grondgebruik/BGT/Classes) := sum(Cellen * TeltHoofd, Vlak/Hoofdklasse) + sum(Cellen * TeltPlus, Vlak/Plusklasse), Descr = "Het oppervlak van de klasse met een geldige waarde, in cellen van 5 meter.";
+		attribute<Float64> Fracties_Klasse (/Classifications/Grondgebruik/BGT/Classes) := sum(Fractie * TeltHoofd, Vlak/Hoofdklasse) + sum(Fractie * TeltPlus, Vlak/Plusklasse);
+		attribute<Float64> Vlakken_Klasse  (/Classifications/Grondgebruik/BGT/Classes) := sum(Gemeten * TeltHoofd, Vlak/Hoofdklasse) + sum(Gemeten * TeltPlus, Vlak/Plusklasse), Descr = "Het aantal vlakken van de klasse met een verharding.";
+
+		attribute<Float32> NaarOppervlak   (/Classifications/Grondgebruik/BGT/Classes) := Cellen_Klasse > 0d ? Float32(Verhard_Klasse / Cellen_Klasse) : null_f, Descr = "Het verharde aandeel van het oppervlak van de klasse: elk vlak telt mee naar zijn aantal cellen, zodat de klasse samen evenveel verhard oppervlak krijgt als de kaart onder haar vlakken meet.";
+		attribute<Float32> Ongewogen       (/Classifications/Grondgebruik/BGT/Classes) := Vlakken_Klasse > 0d ? Float32(Fracties_Klasse / Vlakken_Klasse) : null_f, Descr = "Het gemiddelde over de vlakken van de klasse, elk vlak even zwaar, ongeacht zijn oppervlak.";
+		attribute<Float32> Avg_Verharding0 (/Classifications/Grondgebruik/BGT/Classes) := /ModelParameters/Advanced/VerhardingPerKlasse_Weging == 'oppervlak' ? NaarOppervlak : Ongewogen, Descr = "De schakel die Classes/Avg_Verharding leest, met de weging uit ModelParameters/Advanced/VerhardingPerKlasse_Weging.";
 	}
 	
 	unit<UInt32> Classes := /Classifications/Grondgebruik/BGT/Classes
@@ -50,21 +68,12 @@ container BGT: using = "Units;Classifications;Classifications/Grondgebruik/BGT;G
 				bruin en verhard, en de capaciteiten voor de piekbuiberging. De kentallen waar ze op rusten, de verdeling van het onverharde deel en het exogene grondgebruik, staan bij de klassen (#440)."
 	{
 		attribute<float32> Avg_Verharding          := switch(
-		                                                   case(id(.) == V/waterdeel_watervlakte, 0f)
-		                                                  ,case(id(.) == V/waterdeel_zee, 0f)
-		                                                  ,case(id(.) == V/pand_waardeonbekend, null_f)
-		                                                  ,case(id(.) == V/functioneelgebied_functioneel_beheer, null_f)
-		                                                  ,case(id(.) == V/functioneelgebied_functioneel_beheer_hondenuitlaatplaats, null_f)
-		                                                  ,case(id(.) == V/functioneelgebied_waardeOnbekend, null_f)
-		                                                  ,case(id(.) == V/functioneelgebied_infrastructuur_verkeer_en_vervoer, null_f)
-		                                                  ,case(id(.) == V/functioneelgebied_infrastructuur_waterstaatswerken, null_f)
-		                                                  ,case(id(.) == V/functioneelgebied_Landbouw, null_f)
-		                                                  ,case(id(.) == V/functioneelgebied_maatschappelijke_en_of_publieksVoorziening, null_f)
-		                                                  ,case(id(.) == V/functioneelgebied_natuur_en_landschap, null_f)
-		                                                  ,case(id(.) == V/functioneelgebied_waterbergingsgebied, null_f)
-		                                                  ,case(id(.) == V/functioneelgebied_recreatie_park, null_f)
-		                                                  ,Verharding_Impl/Avg_Verharding0
-		                                              );
+		                                                   case(VerhardingBron_rel == VerhardingBron/V/verhard, 1f)
+		                                                  ,case(VerhardingBron_rel == VerhardingBron/V/onverhard, 0f)
+		                                                  ,case(VerhardingBron_rel == VerhardingBron/V/meting, Verharding_Impl/Avg_Verharding0)
+		                                                  ,null_f
+		                                              )
+		, Descr = "Het verharde aandeel van de klasse: 1 of 0 waar de BGT het zelf zegt, de meting uit Verharding_Impl voor een gemengde klasse, en leeg voor een klasse die niet meetelt (Classes/VerhardingBron_rel).";
 		
 		attribute<float32> Fractie_GroenWaterBruin := 1f - Avg_Verharding;
 		
@@ -129,12 +138,6 @@ container BGT: using = "Units;Classifications;Classifications/Grondgebruik/BGT;G
 	unit<UInt32> IsDefinedAndNotNoData := /SourceData/Grondgebruik/BGT/IsDefinedAndNotNoData
 	, Descr = "De BGT-vlakken met een bekende klasse uit SourceData/Grondgebruik/BGT, met wat het model per vlak en per cel van ze afleidt."
 	{
-		container           MakeLosseCat                                 :=
-			for_each_ne(
-				Classes/Class_name
-				, 'MakeLosse_BGT_groepen_T('+string(id(Classes))+', IsDefinedAndNotNoData)'
-			);
-		
 		attribute<float32>  FractieGroen                                 := Classes/Fractie_Groen[visualisatiecode_rel];
 		attribute<float32>  FractieWater                                 := Classes/Fractie_Water[visualisatiecode_rel];
 		attribute<float32>  FractieBruin                                 := Classes/Fractie_Bruin[visualisatiecode_rel];
@@ -149,45 +152,17 @@ container BGT: using = "Units;Classifications;Classifications/Grondgebruik/BGT;G
 		attribute<float32>  FractieHalfverhardingWoonerfCapaciteit       := Classes/FractieWaterretentieCapaciteit/HalfverhardingWoonerf[visualisatiecode_rel];
 		attribute<float32>  FractieHalfverhardingInritCapaciteit         := Classes/FractieWaterretentieCapaciteit/HalfverhardingInrit[visualisatiecode_rel];
 		
-		unit<uint64> per_2_5_all := poly2allgrids_uint64(geometry, rdc_2_5m)
-		{
-			attribute<float32> FractieGroen                                := IsDefinedAndNotNoData/FractieGroen[polygon_rel];
-			attribute<float32> FractieWater                                := IsDefinedAndNotNoData/FractieWater[polygon_rel];
-			attribute<float32> FractieBruin                                := IsDefinedAndNotNoData/FractieBruin[polygon_rel];
-			attribute<float32> FractieVerhard                              := IsDefinedAndNotNoData/FractieVerhard[polygon_rel];
-			attribute<float32> FractieGroen_2_5m                (rdc_2_5m) := max_elem(max(FractieGroen, grid_rel), 0f);
-			attribute<float32> FractieWater_2_5m                (rdc_2_5m) := max_elem(max(FractieWater, grid_rel), 0f);
-			attribute<float32> FractieBruin_2_5m                (rdc_2_5m) := max_elem(max(FractieBruin, grid_rel), 0f);
-			attribute<float32> FractieVerhard_2_5m              (rdc_2_5m) := max_elem(max(FractieVerhard, grid_rel), 0f);
-			attribute<meter2>  Groen_m2_2_5m                    (rdc_2_5m) := FractieGroen_2_5m * rdc_2_5m/NrMeter2PerCell;
-			attribute<meter2>  Water_m2_2_5m                    (rdc_2_5m) := FractieWater_2_5m * rdc_2_5m/NrMeter2PerCell;
-			attribute<meter2>  Bruin_m2_2_5m                    (rdc_2_5m) := FractieBruin_2_5m * rdc_2_5m/NrMeter2PerCell;
-			attribute<meter2>  Verhard_m2_2_5m                  (rdc_2_5m) := FractieVerhard_2_5m * rdc_2_5m/NrMeter2PerCell;
-			
-			attribute<float32> FractieExogeen                              := IsDefinedAndNotNoData/FractieExogeen[polygon_rel];
-			attribute<float32> FractieExogeen_2_5m              (rdc_2_5m) := max_elem(max(FractieExogeen, grid_rel), 0f);
-			attribute<meter2>  Exogeen_m2_2_5m                  (rdc_2_5m) := FractieExogeen_2_5m * rdc_2_5m/NrMeter2PerCell;
-
-			attribute<float32> FractieHalfverhardingCapaciteit             := IsDefinedAndNotNoData/FractieHalfverhardingCapaciteit[polygon_rel];
-			attribute<float32> FractieHolleWegCapaciteit                   := IsDefinedAndNotNoData/FractieHolleWegCapaciteit[polygon_rel];
-			attribute<float32> FractieWadiCapaciteit                       := IsDefinedAndNotNoData/FractieWadiCapaciteit[polygon_rel];
-			attribute<float32> FractieHalfverhardingWijkwegCapaciteit      := IsDefinedAndNotNoData/FractieHalfverhardingWijkwegCapaciteit[polygon_rel];
-			attribute<float32> FractieHalfverhardingWoonerfCapaciteit      := IsDefinedAndNotNoData/FractieHalfverhardingWoonerfCapaciteit[polygon_rel];
-			attribute<float32> FractieHalfverhardingInritCapaciteit        := IsDefinedAndNotNoData/FractieHalfverhardingInritCapaciteit[polygon_rel];
-			attribute<float32> FractieHalfverhardingCapaciteit_2_5m (rdc_2_5m) := max_elem(max(FractieHalfverhardingCapaciteit, grid_rel), 0f);
-			attribute<float32> FractieHolleWegCapaciteit_2_5m   (rdc_2_5m) := max_elem(max(FractieHolleWegCapaciteit, grid_rel), 0f);
-			attribute<float32> FractieWadiCapaciteit_2_5m       (rdc_2_5m) := max_elem(max(FractieWadiCapaciteit, grid_rel), 0f);
-			attribute<float32> FractieHalfverhardingWijkwegCapaciteit_2_5m (rdc_2_5m) := max_elem(max(FractieHalfverhardingWijkwegCapaciteit, grid_rel), 0f);
-			attribute<float32> FractieHalfverhardingWoonerfCapaciteit_2_5m (rdc_2_5m) := max_elem(max(FractieHalfverhardingWoonerfCapaciteit, grid_rel), 0f);
-			attribute<float32> FractieHalfverhardingInritCapaciteit_2_5m (rdc_2_5m) := max_elem(max(FractieHalfverhardingInritCapaciteit, grid_rel), 0f);
-			attribute<meter2>  HalfverhardingCapaciteit_m2_2_5m (rdc_2_5m) := FractieHalfverhardingCapaciteit_2_5m * rdc_2_5m/NrMeter2PerCell;
-			attribute<meter2>  HolleWegCapaciteit_m2_2_5m       (rdc_2_5m) := FractieHolleWegCapaciteit_2_5m * rdc_2_5m/NrMeter2PerCell;
-			attribute<meter2>  WadiCapaciteit_m2_2_5m           (rdc_2_5m) := FractieWadiCapaciteit_2_5m * rdc_2_5m/NrMeter2PerCell;
-			attribute<meter2>  HalfverhardingWijkwegCapaciteit_m2_2_5m (rdc_2_5m) := FractieHalfverhardingWijkwegCapaciteit_2_5m * rdc_2_5m/NrMeter2PerCell;
-			attribute<meter2>  HalfverhardingWoonerfCapaciteit_m2_2_5m (rdc_2_5m) := FractieHalfverhardingWoonerfCapaciteit_2_5m * rdc_2_5m/NrMeter2PerCell;
-			attribute<meter2>  HalfverhardingInritCapaciteit_m2_2_5m (rdc_2_5m) := FractieHalfverhardingInritCapaciteit_2_5m * rdc_2_5m/NrMeter2PerCell;
-			
-		}
+		container Opp_Groen                                              := OppervlakPerCel_Dicht_T(IsDefinedAndNotNoData, geometry, FractieGroen);
+		container Opp_Water                                              := OppervlakPerCel_Dicht_T(IsDefinedAndNotNoData, geometry, FractieWater);
+		container Opp_Bruin                                              := OppervlakPerCel_Dicht_T(IsDefinedAndNotNoData, geometry, FractieBruin);
+		container Opp_Verhard                                            := OppervlakPerCel_Dicht_T(IsDefinedAndNotNoData, geometry, FractieVerhard);
+		container Opp_Exogeen                                            := OppervlakPerCel_Dun_T  (IsDefinedAndNotNoData, geometry, FractieExogeen);
+		container Opp_HalfverhardingCapaciteit                           := OppervlakPerCel_Dun_T  (IsDefinedAndNotNoData, geometry, FractieHalfverhardingCapaciteit);
+		container Opp_HolleWegCapaciteit                                 := OppervlakPerCel_Dun_T  (IsDefinedAndNotNoData, geometry, FractieHolleWegCapaciteit);
+		container Opp_WadiCapaciteit                                     := OppervlakPerCel_Dun_T  (IsDefinedAndNotNoData, geometry, FractieWadiCapaciteit);
+		container Opp_HalfverhardingWijkwegCapaciteit                    := OppervlakPerCel_Dun_T  (IsDefinedAndNotNoData, geometry, FractieHalfverhardingWijkwegCapaciteit);
+		container Opp_HalfverhardingWoonerfCapaciteit                    := OppervlakPerCel_Dun_T  (IsDefinedAndNotNoData, geometry, FractieHalfverhardingWoonerfCapaciteit);
+		container Opp_HalfverhardingInritCapaciteit                      := OppervlakPerCel_Dun_T  (IsDefinedAndNotNoData, geometry, FractieHalfverhardingInritCapaciteit);
 		
 		parameter<string>   FileName_GroenOpp                            := '%LocalDataProjDir%/BaseData/Grondgebruik/BGT/GroenOpp_'+/ModelParameters/BGT_file_date+'_Per_AdminDomain_'+/ModelParameters/StudyArea+'.tif';
 		parameter<string>   FileName_WaterOpp                            := '%LocalDataProjDir%/BaseData/Grondgebruik/BGT/WaterOpp_'+/ModelParameters/BGT_file_date+'_Per_AdminDomain_'+/ModelParameters/StudyArea+'.tif';
@@ -200,15 +175,36 @@ container BGT: using = "Units;Classifications;Classifications/Grondgebruik/BGT;G
 		parameter<string>   FileName_HalfverhardingWoonerfCapaciteit     := '%LocalDataProjDir%/BaseData/Grondgebruik/BGT/HalfverhardingWoonerfCapaciteit_'+/ModelParameters/BGT_file_date+'_Per_AdminDomain_'+/ModelParameters/StudyArea+'.tif';
 		parameter<string>   FileName_HalfverhardingInritCapaciteit       := '%LocalDataProjDir%/BaseData/Grondgebruik/BGT/HalfverhardingInritCapaciteit_'+/ModelParameters/BGT_file_date+'_Per_AdminDomain_'+/ModelParameters/StudyArea+'.tif';
  
-		attribute<meter2>   Make_GroenOpp_AdminDomain      (AdminDomain) := sum(per_2_5_all/Groen_m2_2_5m, rdc_2_5m/rdc_25m_rel), StorageName = "=FileName_GroenOpp", StorageType = "gdalwrite.grid";
-		attribute<meter2>   Make_WaterOpp_AdminDomain      (AdminDomain) := sum(per_2_5_all/Water_m2_2_5m, rdc_2_5m/rdc_25m_rel), StorageName = "=FileName_WaterOpp", StorageType = "gdalwrite.grid";
-		attribute<meter2>   Make_BruinOpp_AdminDomain      (AdminDomain) := sum(per_2_5_all/Bruin_m2_2_5m, rdc_2_5m/rdc_25m_rel), StorageName = "=FileName_BruinOpp", StorageType = "gdalwrite.grid";
-		attribute<meter2>   Make_VerhardOpp_AdminDomain    (AdminDomain) := sum(per_2_5_all/Verhard_m2_2_5m, rdc_2_5m/rdc_25m_rel), StorageName = "='%LocalDataProjDir%/BaseData/Grondgebruik/BGT/VerhardOpp_'+/ModelParameters/BGT_file_date+'_Per_AdminDomain_'+/ModelParameters/StudyArea+'.tif'", StorageType = "gdalwrite.grid";
-		attribute<meter2>   Make_ExogeenOpp_AdminDomain    (AdminDomain) := sum(per_2_5_all/Exogeen_m2_2_5m, rdc_2_5m/rdc_25m_rel), StorageName = "=FileName_ExogeenOpp", StorageType = "gdalwrite.grid", Descr = "Hoeveel vierkante meter van de cel exogeen grondgebruik is volgens de BGT: spoorbaan, overweg, autosnelweg, autoweg, baan voor vliegverkeer, OV-baan en begraafplaats (#781).";
+		parameter<String>   Regelversie_Oppervlak                        := '884', Descr = "Versiesleutel van de afleiding van groen, water en bruin hieronder en van OppervlakPerCel_Dicht_T, met het issue van de laatste wijziging; verander hem mee met de regel, anders blijft een oude kaart in gebruik.";
+		parameter<String>   Fingerprint_Oppervlak                        :=
+			  'bgt_date='       + /ModelParameters/BGT_file_date
+			+ ';study_area='     + /ModelParameters/StudyArea
+			+ ';admin_domain='   + /ModelParameters/Advanced/AdminDomain_ref
+			+ ';surface_rule='   + Regelversie_Oppervlak
+			+ ';avg_paving='     + Verharding_Impl/Fingerprint
+			+ ';unpaved_split='  + AsList(string(/Classifications/Grondgebruik/BGT/Classes/Fractie_Onverhard_Groen) + '/' + string(/Classifications/Grondgebruik/BGT/Classes/Fractie_Onverhard_Water) + '/' + string(/Classifications/Grondgebruik/BGT/Classes/Fractie_Onverhard_Bruin), ',')
+		, Descr = "Wat de kaarten van groen, water en bruin bepaalt: de BGT-levering, het studiegebied, de resolutie, de versie van de rekenregel, de fingerprint van de gemiddelde verharding per klasse en per klasse de verdeling van het onverharde deel over groen, water en bruin. Alleen parameters en klassenkenmerken, want de keuze tussen lezen en maken staat in een meta-expressie.";
+		attribute<meter2>   Calc_GroenOpp_AdminDomain      (AdminDomain) := Opp_Groen/Resultaat;
+		attribute<meter2>   Write_GroenOpp_AdminDomain     (AdminDomain) := Calc_GroenOpp_AdminDomain, StorageName = "=Decoupling_GroenOpp/StorageFile", StorageType = "gdalwrite.grid";
+		container           Decoupling_GroenOpp                          := /Templates/DecoupledFile_T(FileName_GroenOpp, Fingerprint_Oppervlak, 'Write_GroenOpp_AdminDomain');
+		attribute<meter2>   Make_GroenOpp_AdminDomain      (AdminDomain) := Write_GroenOpp_AdminDomain, ExplicitSuppliers = "Decoupling_GroenOpp/Write_Fingerprint";
+		attribute<meter2>   Read_GroenOpp_AdminDomain      (AdminDomain) : StorageName = "=Decoupling_GroenOpp/StorageFile", StorageReadOnly = "TRUE", StorageType = "gdal.grid";
+		attribute<meter2>   GroenOpp_AdminDomain           (AdminDomain) := = !/ModelParameters/BaseDataOntkoppeld ? 'Calc_GroenOpp_AdminDomain' : Decoupling_GroenOpp/MayReuse ? 'Read_GroenOpp_AdminDomain' : 'Make_GroenOpp_AdminDomain';
+		attribute<meter2>   Calc_WaterOpp_AdminDomain      (AdminDomain) := Opp_Water/Resultaat;
+		attribute<meter2>   Write_WaterOpp_AdminDomain     (AdminDomain) := Calc_WaterOpp_AdminDomain, StorageName = "=Decoupling_WaterOpp/StorageFile", StorageType = "gdalwrite.grid";
+		container           Decoupling_WaterOpp                          := /Templates/DecoupledFile_T(FileName_WaterOpp, Fingerprint_Oppervlak, 'Write_WaterOpp_AdminDomain');
+		attribute<meter2>   Make_WaterOpp_AdminDomain      (AdminDomain) := Write_WaterOpp_AdminDomain, ExplicitSuppliers = "Decoupling_WaterOpp/Write_Fingerprint";
+		attribute<meter2>   Read_WaterOpp_AdminDomain      (AdminDomain) : StorageName = "=Decoupling_WaterOpp/StorageFile", StorageReadOnly = "TRUE", StorageType = "gdal.grid";
+		attribute<meter2>   WaterOpp_AdminDomain           (AdminDomain) := = !/ModelParameters/BaseDataOntkoppeld ? 'Calc_WaterOpp_AdminDomain' : Decoupling_WaterOpp/MayReuse ? 'Read_WaterOpp_AdminDomain' : 'Make_WaterOpp_AdminDomain';
+		attribute<meter2>   Calc_BruinOpp_AdminDomain      (AdminDomain) := Opp_Bruin/Resultaat;
+		attribute<meter2>   Write_BruinOpp_AdminDomain     (AdminDomain) := Calc_BruinOpp_AdminDomain, StorageName = "=Decoupling_BruinOpp/StorageFile", StorageType = "gdalwrite.grid";
+		container           Decoupling_BruinOpp                          := /Templates/DecoupledFile_T(FileName_BruinOpp, Fingerprint_Oppervlak, 'Write_BruinOpp_AdminDomain');
+		attribute<meter2>   Make_BruinOpp_AdminDomain      (AdminDomain) := Write_BruinOpp_AdminDomain, ExplicitSuppliers = "Decoupling_BruinOpp/Write_Fingerprint";
+		attribute<meter2>   Read_BruinOpp_AdminDomain      (AdminDomain) : StorageName = "=Decoupling_BruinOpp/StorageFile", StorageReadOnly = "TRUE", StorageType = "gdal.grid";
+		attribute<meter2>   BruinOpp_AdminDomain           (AdminDomain) := = !/ModelParameters/BaseDataOntkoppeld ? 'Calc_BruinOpp_AdminDomain' : Decoupling_BruinOpp/MayReuse ? 'Read_BruinOpp_AdminDomain' : 'Make_BruinOpp_AdminDomain';
+		attribute<meter2>   Make_VerhardOpp_AdminDomain    (AdminDomain) := Opp_Verhard/Resultaat, StorageName = "='%LocalDataProjDir%/BaseData/Grondgebruik/BGT/VerhardOpp_'+/ModelParameters/BGT_file_date+'_Per_AdminDomain_'+/ModelParameters/StudyArea+'.tif'", StorageType = "gdalwrite.grid";
+		attribute<meter2>   Make_ExogeenOpp_AdminDomain    (AdminDomain) := Opp_Exogeen/Resultaat, StorageName = "=FileName_ExogeenOpp", StorageType = "gdalwrite.grid", Descr = "Hoeveel vierkante meter van de cel exogeen grondgebruik is volgens de BGT: spoorbaan, overweg, autosnelweg, autoweg, baan voor vliegverkeer, OV-baan en begraafplaats (#781).";
 		attribute<meter2>   ExogeenOpp_AdminDomain         (AdminDomain) : StorageName = "=FileName_ExogeenOpp", StorageReadOnly = "TRUE", StorageType = "gdal.grid";
-		attribute<meter2>   GroenOpp_AdminDomain           (AdminDomain) : StorageName = "=FileName_GroenOpp", StorageReadOnly = "TRUE", StorageType = "gdal.grid";
-		attribute<meter2>   WaterOpp_AdminDomain           (AdminDomain) : StorageName = "=FileName_WaterOpp", StorageReadOnly = "TRUE", StorageType = "gdal.grid";
-		attribute<meter2>   BruinOpp_AdminDomain           (AdminDomain) : StorageName = "=FileName_BruinOpp", StorageReadOnly = "TRUE", StorageType = "gdal.grid";
 		attribute<meter2>   VerhardOpp0_AdminDomain        (AdminDomain) : StorageName = "=PropValue(Make_VerhardOpp_AdminDomain, 'StorageName')", StorageReadOnly = "TRUE", StorageType = "gdal.grid";
 		attribute<meter2>   VerhardOpp_AdminDomain         (AdminDomain) := max_elem(AdminDomain/NrMeter2PerCell - GroenOpp_AdminDomain - WaterOpp_AdminDomain - BruinOpp_AdminDomain, 0[meter2]); // @Jip, moeten we nog iets met het verschil tussen dit item en het item erboven?
 	
@@ -220,37 +216,37 @@ container BGT: using = "Units;Classifications;Classifications/Grondgebruik/BGT;G
 			+ ';capacity_rule=' + Regelversie_Capaciteit
 			+ ';avg_paving='    + Verharding_Impl/Fingerprint
 		, Descr = "Wat de zes capaciteitskaarten bepaalt: de BGT-levering, het studiegebied, de resolutie, de versie van de rekenregel en van de capaciteitsklassen, en de fingerprint van de gemiddelde verharding per klasse. Alleen parameters, want de keuze tussen lezen en maken staat in een meta-expressie en moet ook kunnen als de verhardingstabel nog ontbreekt (#769).";
-		attribute<meter2>   Calc_HalfverhardingCapaciteit_AdminDomain (AdminDomain) := sum(per_2_5_all/HalfverhardingCapaciteit_m2_2_5m, rdc_2_5m/rdc_25m_rel);
+		attribute<meter2>   Calc_HalfverhardingCapaciteit_AdminDomain (AdminDomain) := Opp_HalfverhardingCapaciteit/Resultaat;
 		attribute<meter2>   Write_HalfverhardingCapaciteit_AdminDomain (AdminDomain) := Calc_HalfverhardingCapaciteit_AdminDomain, StorageName = "=Decoupling_HalfverhardingCapaciteit/StorageFile", StorageType = "gdalwrite.grid";
 		container           Decoupling_HalfverhardingCapaciteit          := /Templates/DecoupledFile_T(FileName_HalfverhardingCapaciteit, Fingerprint_Capaciteit, 'Write_HalfverhardingCapaciteit_AdminDomain');
 		attribute<meter2>   Make_HalfverhardingCapaciteit_AdminDomain (AdminDomain) := Write_HalfverhardingCapaciteit_AdminDomain, ExplicitSuppliers = "Decoupling_HalfverhardingCapaciteit/Write_Fingerprint";
 		attribute<meter2>   Read_HalfverhardingCapaciteit_AdminDomain (AdminDomain) : StorageName = "=Decoupling_HalfverhardingCapaciteit/StorageFile", StorageReadOnly = "TRUE", StorageType = "gdal.grid";
 		attribute<meter2>   HalfverhardingCapaciteit_AdminDomain (AdminDomain) := = !/ModelParameters/BaseDataOntkoppeld ? 'Calc_HalfverhardingCapaciteit_AdminDomain' : Decoupling_HalfverhardingCapaciteit/MayReuse ? 'Read_HalfverhardingCapaciteit_AdminDomain' : 'Make_HalfverhardingCapaciteit_AdminDomain';
-		attribute<meter2>   Calc_HolleWegCapaciteit_AdminDomain (AdminDomain) := sum(per_2_5_all/HolleWegCapaciteit_m2_2_5m, rdc_2_5m/rdc_25m_rel);
+		attribute<meter2>   Calc_HolleWegCapaciteit_AdminDomain (AdminDomain) := Opp_HolleWegCapaciteit/Resultaat;
 		attribute<meter2>   Write_HolleWegCapaciteit_AdminDomain (AdminDomain) := Calc_HolleWegCapaciteit_AdminDomain, StorageName = "=Decoupling_HolleWegCapaciteit/StorageFile", StorageType = "gdalwrite.grid";
 		container           Decoupling_HolleWegCapaciteit                := /Templates/DecoupledFile_T(FileName_HolleWegCapaciteit, Fingerprint_Capaciteit, 'Write_HolleWegCapaciteit_AdminDomain');
 		attribute<meter2>   Make_HolleWegCapaciteit_AdminDomain (AdminDomain) := Write_HolleWegCapaciteit_AdminDomain, ExplicitSuppliers = "Decoupling_HolleWegCapaciteit/Write_Fingerprint";
 		attribute<meter2>   Read_HolleWegCapaciteit_AdminDomain (AdminDomain) : StorageName = "=Decoupling_HolleWegCapaciteit/StorageFile", StorageReadOnly = "TRUE", StorageType = "gdal.grid";
 		attribute<meter2>   HolleWegCapaciteit_AdminDomain (AdminDomain) := = !/ModelParameters/BaseDataOntkoppeld ? 'Calc_HolleWegCapaciteit_AdminDomain' : Decoupling_HolleWegCapaciteit/MayReuse ? 'Read_HolleWegCapaciteit_AdminDomain' : 'Make_HolleWegCapaciteit_AdminDomain';
-		attribute<meter2>   Calc_WadiCapaciteit_AdminDomain (AdminDomain) := sum(per_2_5_all/WadiCapaciteit_m2_2_5m, rdc_2_5m/rdc_25m_rel);
+		attribute<meter2>   Calc_WadiCapaciteit_AdminDomain (AdminDomain) := Opp_WadiCapaciteit/Resultaat;
 		attribute<meter2>   Write_WadiCapaciteit_AdminDomain (AdminDomain) := Calc_WadiCapaciteit_AdminDomain, StorageName = "=Decoupling_WadiCapaciteit/StorageFile", StorageType = "gdalwrite.grid";
 		container           Decoupling_WadiCapaciteit                    := /Templates/DecoupledFile_T(FileName_WadiCapaciteit, Fingerprint_Capaciteit, 'Write_WadiCapaciteit_AdminDomain');
 		attribute<meter2>   Make_WadiCapaciteit_AdminDomain (AdminDomain) := Write_WadiCapaciteit_AdminDomain, ExplicitSuppliers = "Decoupling_WadiCapaciteit/Write_Fingerprint";
 		attribute<meter2>   Read_WadiCapaciteit_AdminDomain (AdminDomain) : StorageName = "=Decoupling_WadiCapaciteit/StorageFile", StorageReadOnly = "TRUE", StorageType = "gdal.grid";
 		attribute<meter2>   WadiCapaciteit_AdminDomain     (AdminDomain) := = !/ModelParameters/BaseDataOntkoppeld ? 'Calc_WadiCapaciteit_AdminDomain' : Decoupling_WadiCapaciteit/MayReuse ? 'Read_WadiCapaciteit_AdminDomain' : 'Make_WadiCapaciteit_AdminDomain';
-		attribute<meter2>   Calc_HalfverhardingWijkwegCapaciteit_AdminDomain (AdminDomain) := sum(per_2_5_all/HalfverhardingWijkwegCapaciteit_m2_2_5m, rdc_2_5m/rdc_25m_rel);
+		attribute<meter2>   Calc_HalfverhardingWijkwegCapaciteit_AdminDomain (AdminDomain) := Opp_HalfverhardingWijkwegCapaciteit/Resultaat;
 		attribute<meter2>   Write_HalfverhardingWijkwegCapaciteit_AdminDomain (AdminDomain) := Calc_HalfverhardingWijkwegCapaciteit_AdminDomain, StorageName = "=Decoupling_HalfverhardingWijkwegCapaciteit/StorageFile", StorageType = "gdalwrite.grid";
 		container           Decoupling_HalfverhardingWijkwegCapaciteit   := /Templates/DecoupledFile_T(FileName_HalfverhardingWijkwegCapaciteit, Fingerprint_Capaciteit, 'Write_HalfverhardingWijkwegCapaciteit_AdminDomain');
 		attribute<meter2>   Make_HalfverhardingWijkwegCapaciteit_AdminDomain (AdminDomain) := Write_HalfverhardingWijkwegCapaciteit_AdminDomain, ExplicitSuppliers = "Decoupling_HalfverhardingWijkwegCapaciteit/Write_Fingerprint";
 		attribute<meter2>   Read_HalfverhardingWijkwegCapaciteit_AdminDomain (AdminDomain) : StorageName = "=Decoupling_HalfverhardingWijkwegCapaciteit/StorageFile", StorageReadOnly = "TRUE", StorageType = "gdal.grid";
 		attribute<meter2>   HalfverhardingWijkwegCapaciteit_AdminDomain (AdminDomain) := = !/ModelParameters/BaseDataOntkoppeld ? 'Calc_HalfverhardingWijkwegCapaciteit_AdminDomain' : Decoupling_HalfverhardingWijkwegCapaciteit/MayReuse ? 'Read_HalfverhardingWijkwegCapaciteit_AdminDomain' : 'Make_HalfverhardingWijkwegCapaciteit_AdminDomain';
-		attribute<meter2>   Calc_HalfverhardingWoonerfCapaciteit_AdminDomain (AdminDomain) := sum(per_2_5_all/HalfverhardingWoonerfCapaciteit_m2_2_5m, rdc_2_5m/rdc_25m_rel);
+		attribute<meter2>   Calc_HalfverhardingWoonerfCapaciteit_AdminDomain (AdminDomain) := Opp_HalfverhardingWoonerfCapaciteit/Resultaat;
 		attribute<meter2>   Write_HalfverhardingWoonerfCapaciteit_AdminDomain (AdminDomain) := Calc_HalfverhardingWoonerfCapaciteit_AdminDomain, StorageName = "=Decoupling_HalfverhardingWoonerfCapaciteit/StorageFile", StorageType = "gdalwrite.grid";
 		container           Decoupling_HalfverhardingWoonerfCapaciteit   := /Templates/DecoupledFile_T(FileName_HalfverhardingWoonerfCapaciteit, Fingerprint_Capaciteit, 'Write_HalfverhardingWoonerfCapaciteit_AdminDomain');
 		attribute<meter2>   Make_HalfverhardingWoonerfCapaciteit_AdminDomain (AdminDomain) := Write_HalfverhardingWoonerfCapaciteit_AdminDomain, ExplicitSuppliers = "Decoupling_HalfverhardingWoonerfCapaciteit/Write_Fingerprint";
 		attribute<meter2>   Read_HalfverhardingWoonerfCapaciteit_AdminDomain (AdminDomain) : StorageName = "=Decoupling_HalfverhardingWoonerfCapaciteit/StorageFile", StorageReadOnly = "TRUE", StorageType = "gdal.grid";
 		attribute<meter2>   HalfverhardingWoonerfCapaciteit_AdminDomain (AdminDomain) := = !/ModelParameters/BaseDataOntkoppeld ? 'Calc_HalfverhardingWoonerfCapaciteit_AdminDomain' : Decoupling_HalfverhardingWoonerfCapaciteit/MayReuse ? 'Read_HalfverhardingWoonerfCapaciteit_AdminDomain' : 'Make_HalfverhardingWoonerfCapaciteit_AdminDomain';
-		attribute<meter2>   Calc_HalfverhardingInritCapaciteit_AdminDomain (AdminDomain) := sum(per_2_5_all/HalfverhardingInritCapaciteit_m2_2_5m, rdc_2_5m/rdc_25m_rel);
+		attribute<meter2>   Calc_HalfverhardingInritCapaciteit_AdminDomain (AdminDomain) := Opp_HalfverhardingInritCapaciteit/Resultaat;
 		attribute<meter2>   Write_HalfverhardingInritCapaciteit_AdminDomain (AdminDomain) := Calc_HalfverhardingInritCapaciteit_AdminDomain, StorageName = "=Decoupling_HalfverhardingInritCapaciteit/StorageFile", StorageType = "gdalwrite.grid";
 		container           Decoupling_HalfverhardingInritCapaciteit     := /Templates/DecoupledFile_T(FileName_HalfverhardingInritCapaciteit, Fingerprint_Capaciteit, 'Write_HalfverhardingInritCapaciteit_AdminDomain');
 		attribute<meter2>   Make_HalfverhardingInritCapaciteit_AdminDomain (AdminDomain) := Write_HalfverhardingInritCapaciteit_AdminDomain, ExplicitSuppliers = "Decoupling_HalfverhardingInritCapaciteit/Write_Fingerprint";
@@ -305,65 +301,117 @@ container BGT: using = "Units;Classifications;Classifications/Grondgebruik/BGT;G
 			attribute<Bool>      Per_AdminDomain         (AdminDomain) := = /ModelParameters/SectorAllocRegio/Uq_Sectors/HasWindSector ? 'Lezer/Bestand' : 'const(FALSE, AdminDomain)', Descr = "De buffer per cel, gelezen uit de tif; zonder windsector overal onwaar, want dan leest niemand hem.";
 		}
 	}
-	
-	Template MakeLosse_BGT_groepen_T
+
+	Template VerhardingPerVlak_T
+	: Descr = "Per vlak het gemiddelde van een verhardingskaart in procenten over de cellen van 5 meter waarvan het middelpunt in het vlak ligt, als fractie, met het aantal cellen waarover is
+				gemiddeld. Elk vlak krijgt zijn eigen cellen, ook waar vlakken overlappen, en alles gaat in een doorgang (poly2allgrids); een vlak smaller dan een cel kan geen cel krijgen. Een waarde
+				boven 100 is de nodata van de kaart en telt niet mee."
 	{
-		//
-		parameter<Classes> visualisatiecode_rel_base;
-		unit<UInt32>       src;
-		//
-		
-		container Source 
+		unit<UInt32>         Vlak;
+		attribute<rdc_meter> geometry (Vlak, poly);
+		parameter<String>    KaartPad;
+		///
+		unit<UInt64> Cel := poly2allgrids_uint64(geometry, /Geography/rdc_5m_NL)
+		, Descr = "Per vlak de cellen van 5 meter waarvan het middelpunt in het vlak ligt, als paren van vlak (polygon_rel) en cel (grid_rel)."
 		{
-			parameter<Classes> vc_rel := visualisatiecode_rel_base;
+			attribute<UInt16>  Ruw    := ='UInt16('+KaartPad+'[grid_rel])';
+			attribute<Percent> Waarde := Ruw <= 100w ? value(Ruw, Percent) : null_f, Descr = "De verharding van de cel in procenten; leeg boven 100, want daar staat de nodatawaarde van de kaart.";
 		}
-		container          phase                := phasecontainer(source, 'MakeLosse_BGT '+string(visualisatiecode_rel_base));
-		parameter<Classes> visualisatiecode_rel := phase/vc_rel;
-		
-		unit<UInt32> vlak_org := select_with_org_rel(src/IsStudyArea && src/visualisatiecode_rel == visualisatiecode_rel)
-		{
-			attribute<rdc_meter>      geometry      (poly) := src/geometry[org_rel];
-			attribute<Classes>        visualisatiecode_rel := src/visualisatiecode_rel[org_rel];
-			
-		}
-		
-		unit<UInt32> vlak_alt := select_with_org_rel(src/IsStudyArea && src/visualisatiecode_rel2 == visualisatiecode_rel)
-		{
-			attribute<rdc_meter>      geometry      (poly) := src/geometry[org_rel];
-			attribute<Classes>        visualisatiecode_rel := src/visualisatiecode_rel2[org_rel];
-		
-		}
-		
-		unit<uint32> combined := union_unit(vlak_org, vlak_alt)
-		{
-			attribute<rdc_meter>      geometry               (poly) := union_data(., vlak_org/geometry, vlak_alt/geometry);
-			attribute<Classes>        visualisatiecode_rel          := union_data(., vlak_org/visualisatiecode_rel, vlak_alt/visualisatiecode_rel);
-		
-			attribute<.>              per_2_5m           (rdc_2_5m) := poly2grid(geometry, rdc_2_5m);
-			attribute<Bool>           Per_AdminDomain (AdminDomain) := Modus(IsDefined(per_2_5m), rdc_2_5m/rdc_25m_rel);
-			
-			attribute<provincie>      provincie_rel                 := MakeDefined(point_in_polygon(centroid_or_mid(geometry), provincie/geometry), Provincie/v/Zeeland);
-		}
-		
-		container DetermineSoilSealing_PerProv := for_each_ne(Provincie/name, 'DetermineSoilSealingPerType_T('+string(id(Provincie))+')')
-		{
-			attribute<float32> Avg_Verharding (combined) := ='union_data(combined, '+AsList(Provincie/name+'/subset/Avg_Verharding', ',')+')';
-			parameter<float32> Avg_Verharding_Total      := mean(Avg_Verharding);
-		}
+		attribute<Float32> Fractie      (Vlak) := mean(Cel/Waarde, Cel/polygon_rel)[Ratio], Descr = "De verharding van het vlak als fractie van 0 tot 1; leeg voor een vlak zonder cel met een geldige waarde.";
+		attribute<UInt32>  AantalCellen (Vlak) := sum_uint32(IsDefined(Cel/Waarde), Cel/polygon_rel), Descr = "Over hoeveel cellen van 5 meter de verharding van het vlak is gemiddeld, en daarmee zijn oppervlak in de weging per klasse.";
 	}
-	
-	Template DetermineSoilSealingPerType_T
+
+	Template OppervlakPerCel_Dun_T
+	: Descr = "Hoeveel vierkante meter van elke cel van AdminDomain een fractie per BGT-vlak dekt, bemonsterd op 2,5 meter: per cel van 2,5 meter de grootste fractie van de vlakken die hem dekken,
+				opgeteld per cel van AdminDomain. Alleen de vlakken met een fractie boven nul gaan door de vergridding, en hun cellen worden verzameld zonder dicht raster van 2,5 meter; dat past bij
+				een fractie die weinig vlakken hebben, zoals een capaciteit. Een cel die alleen door andere vlakken wordt gedekt draagt nul bij."
 	{
-		//
-		parameter<provincie> prov_id;
-		//
-		
-		unit<UInt32> subset := select_with_org_rel(combined/provincie_rel = prov_id)
+		unit<UInt32>         Vlak;
+		attribute<rdc_meter> geometry (Vlak, poly);
+		attribute<Float32>   Fractie  (Vlak);
+		///
+		unit<UInt32> Sel := select_with_org_rel(Fractie > 0f)
+		, Descr = "De vlakken met een fractie boven nul, zonder eigen kopie van hun geometrie: landelijk is zo'n kopie van alle vlakken van een kaart groot."
 		{
-			attribute<rdc_meter>      geometry (poly) := combined/geometry[org_rel];
-			attribute<.>              per_5m (rdc_5m) := poly2grid(geometry, rdc_5m);
-			
-			attribute<float32>        Avg_Verharding  := mean(/SourceData/Grondgebruik/Imperviousness_Map/InProcent_5m, per_5m)[Ratio], Descr = "Gemiddelde verharding in procenten per BGT vlak van dit type.";
+			attribute<Float32>   Fractie         := ../Fractie[org_rel];
 		}
+		unit<UInt64> Paar := poly2allgrids_uint64(geometry[Sel/org_rel], rdc_2_5m)
+		, Descr = "Per vlak de cellen van 2,5 meter waarvan het middelpunt in het vlak ligt, als paren van vlak en cel."
+		{
+			attribute<Float32> Fractie := Sel/Fractie[polygon_rel];
+			attribute<Cel>     Cel_rel := rlookup(grid_rel, Cel/values);
+		}
+		unit<UInt64> Cel := unique(Paar/grid_rel)
+		, Descr = "De cellen van 2,5 meter die minstens een van die vlakken dekt."
+		{
+			attribute<Float32>     Fractie         := max(Paar/Fractie, Paar/Cel_rel), Descr = "De grootste fractie van de vlakken die de cel dekken.";
+			attribute<AdminDomain> AdminDomain_rel := point_yx(PointRow(values) / Factor, PointCol(values) / Factor, AdminDomain);
+		}
+		parameter<Int32>   Factor                  := int32(AdminDomain/gridsize / rdc_2_5m/gridsize), Descr = "Hoeveel cellen van 2,5 meter er op een zijde van een cel van AdminDomain gaan; beide rasters hebben dezelfde oorsprong.";
+		attribute<meter2>  Resultaat (AdminDomain) := sum(Cel/Fractie, Cel/AdminDomain_rel) * rdc_2_5m/NrMeter2PerCell;
+	}
+
+	Template OppervlakPerCel_Dicht_T
+	: Descr = "Als OppervlakPerCel_Dun_T, maar met de grootste fractie per cel van 2,5 meter in een dicht raster; dat past bij een fractie die de meeste vlakken hebben, zoals groen. Het raster wordt in
+				horizontale banden gerekend en daarna met raster_merge samengevoegd, zodat een landelijke kaart niet het hele raster van 2,5 meter in het geheugen nodig heeft. Een band telt hoogstens
+				ModelParameters/Advanced/CellenPerBandOppervlak cellen, vergridt alleen de vlakken die hem raken en begint pas als de vorige klaar is. Geen band deelt een expressie met een band van
+				een andere kaart, zodat meer kaarten na elkaar in een proces hun geheugen niet opstapelen; zie Band_T/Resultaat (#884)."
+	{
+		unit<UInt32>         Vlak;
+		attribute<rdc_meter> geometry (Vlak, poly);
+		attribute<Float32>   Fractie  (Vlak);
+		///
+		unit<UInt32> Sel := select_with_org_rel(Fractie > 0f)
+		, Descr = "De vlakken met een fractie boven nul, met de onder- en bovenkant van hun omhullende, zonder eigen kopie van hun geometrie: landelijk is zo'n kopie van alle vlakken van een kaart groot."
+		{
+			attribute<Float32>   Fractie         := ../Fractie[org_rel];
+			attribute<Float64>   YOnder          := Get_Y(Lower_Bound(../geometry[org_rel]));
+			attribute<Float64>   YBoven          := Get_Y(Upper_Bound(../geometry[org_rel]));
+		}
+		parameter<Int32> Factor        := int32(AdminDomain/gridsize / rdc_2_5m/gridsize), Descr = "Hoeveel cellen van 2,5 meter er op een zijde van een cel van AdminDomain gaan; beide rasters hebben dezelfde oorsprong.";
+		parameter<Int32> RijenAdmin    := PointRow(UpperBound(AdminDomain));
+		parameter<Int32> KolommenAdmin := PointCol(UpperBound(AdminDomain));
+		parameter<Int32> RijenPerBand  := max_elem(int32(Float64(/ModelParameters/Advanced/CellenPerBandOppervlak) / (Float64(KolommenAdmin) * Float64(Factor * Factor))), 1i), Descr = "Hoeveel rijen van AdminDomain een band telt: zoveel als er binnen ModelParameters/Advanced/CellenPerBandOppervlak cellen van 2,5 meter passen, en minstens een.";
+		parameter<Int32> AantalBanden  := (RijenAdmin + RijenPerBand - 1i) / RijenPerBand, IntegrityCheck = "This <= 255i";
+
+		unit<UInt8> Band := range(uint8, 0b, uint8(AantalBanden))
+		, Descr = "De horizontale banden van AdminDomain, met hun eerste en laatste rij plus een, en de voorwaarde waarmee een band op de vorige wacht."
+		{
+			attribute<String> name   := 'B' + string(id(.));
+			attribute<Int32>  Rij0   := int32(id(.)) * RijenPerBand;
+			attribute<Int32>  Rij1   := min_elem(Rij0 + RijenPerBand, RijenAdmin);
+			attribute<String> Vorige := id(.) == 0b ? 'IsDefined(sum(Sel/Fractie))' : 'IsDefined(sum(PerBand/B' + string(int32(id(.)) - 1i) + '/Resultaat))', Descr = "Waarop de band wacht: de vorige band, en de eerste band op de vlakken van zijn eigen kaart, zodat ook die band per kaart een eigen expressie heeft; zie Band_T/Resultaat.";
+		}
+		container PerBand := for_each_ne(Band/name, 'Band_T(' + string(Band/Rij0) + 'i, ' + string(Band/Rij1) + 'i, ' + quote(Band/Vorige) + ')');
+
+		Template Band_T
+		{
+			parameter<Int32>  Rij0;
+			parameter<Int32>  Rij1;
+			parameter<String> Vorige;
+			///
+			parameter<Bool>    VorigeKlaar := = Vorige
+			, Descr = "Waar zodra de vorige band zijn resultaat heeft. De selectie en de koppeling hieronder lezen dit als data, zodat de band pas begint als de vorige klaar is.";
+			parameter<Int32>   Nul         := int32(!VorigeKlaar), IntegrityCheck = "This == 0i", Descr = "Nul, met de vorige band als leverancier; zie VorigeKlaar. De controle zorgt dat een band nooit stil zonder vlakken rekent.";
+			parameter<Float64> BandBoven   := /Geography/y_max - Float64(Rij0) * AdminDomain/gridsize + rdc_2_5m/gridsize, Descr = "De bovenkant van de band, met een marge van een cel van 2,5 meter.";
+			parameter<Float64> BandOnder   := /Geography/y_max - Float64(Rij1) * AdminDomain/gridsize - rdc_2_5m/gridsize, Descr = "De onderkant van de band, met een marge van een cel van 2,5 meter.";
+
+			unit<UInt32> InBand := select_with_org_rel(Sel/YBoven >= BandOnder && Sel/YOnder <= BandBoven && VorigeKlaar)
+			, Descr = "De vlakken waarvan de omhullende de band raakt; een vlak daarbuiten kan geen cel van de band dekken."
+			{
+				attribute<Sel> Sel_rel := org_rel[index(Sel/Fractie[org_rel])], Descr = "De vlakken van de band op volgorde van oplopende fractie.";
+			}
+			unit<IPoint> Raster_Admin := range(AdminDomain, point_yx(Rij0, 0i), point_yx(Rij1, KolommenAdmin));
+			unit<IPoint> Raster_2_5m  := range(rdc_2_5m, point_yx(Rij0 * Factor, 0i), point_yx(Rij1 * Factor, KolommenAdmin * Factor));
+			attribute<meter2> Resultaat (Raster_Admin) :=
+				sum(
+					  Sel/Fractie[InBand/Sel_rel[poly2grid(geometry[Sel/org_rel[InBand/Sel_rel]], Raster_2_5m)]]
+					, point_yx(PointRow(id(Raster_2_5m) + point_yx(Nul, Nul)) / Factor, PointCol(id(Raster_2_5m) + point_yx(Nul, Nul)) / Factor, Raster_Admin)
+				) * rdc_2_5m/NrMeter2PerCell
+			, Descr = "Per cel van AdminDomain de som over zijn cellen van 2,5 meter van de grootste fractie van de vlakken die het middelpunt dekken. poly2grid geeft bij overlap de cel aan het laatste vlak, en de vlakken staan op oplopende fractie, dus dat is het vlak met de grootste. Alles staat in een expressie, zodat de tussenresultaten na de band vrijkomen. Nul staat bij de celcoördinaten, zodat de koppeling naar AdminDomain per kaart een eigen expressie is: een gelijke expressie deelt GeoDMS tussen kaarten en houdt haar vast tot de laatste kaart die band heeft gerekend (#884).";
+		}
+
+		attribute<Band>   Band_rel  (AdminDomain) := value(PointRow(id(AdminDomain)) / RijenPerBand, Band);
+		attribute<meter2> Resultaat (AdminDomain) := ='raster_merge(Band_rel, meter2, ' + AsItemList('PerBand/' + Band/name + '/Resultaat') + ')';
 	}
 }

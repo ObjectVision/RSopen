@@ -52,15 +52,17 @@
                       basedata-allocatie, de naam in een status.tsv van voordat Run1, Run2 en Run3
                       elk een eigen stap kregen, begint bij basedata-run1; basedata-claims, de losse
                       claimstap van voor 6 oktober 2026, begint bij basedata-run3, dat de claims nu
-                      schrijft. Een naam die geen stap van de reeks is, laat het script aan het eind
+                      schrijft; basedata-groen, -water en -bruin beginnen bij basedata-bgt-oppervlak.
+                      Een naam die geen stap van de reeks is, laat het script aan het eind
                       stoppen met een fout.
       -HerbouwBasedata  Bevestigt dat je de basisdata opnieuw maakt terwijl er al standen staan.
                       Zonder deze schakelaar weigert het script dat, omdat vroege en late zichtjaren
                       dan met verschillende invoer zouden rekenen.
-      -ZonderIndicatorBasedata  Slaat WriteBasedata/Generate_Run4_IndicatorenData over. Run4 volgt de
-                      indicatordomeinen van de projectlijn (ModelParameters/Indicatoren/Domein) maar kent geen
-                      fingerprint, dus zonder deze schakelaar rekent elke basedatastap de BGT-oppervlakken
-                      opnieuw; gebruik hem als die er al staan. RunIndicatoren.ps1 toetst of ze er zijn.
+      -ZonderIndicatorBasedata  Slaat Run4 over: de BGT-oppervlakken groen, water en bruin en
+                      WriteBasedata/Generate_Run4_IndicatorenData. Run4 volgt de indicatordomeinen van de
+                      projectlijn (ModelParameters/Indicatoren/Domein); de kaarten hebben een fingerprint, dus
+                      zonder deze schakelaar maakt een basedatastap alleen wat ontbreekt of verouderd is.
+                      RunIndicatoren.ps1 toetst of ze er zijn.
       -AlleenLandbouw Bevestigt dat alleen de landbouw alloceert. Hoort samen met de schakelaar
                       OntkoppelStedelijkeKlasses op TRUE (zie B); het script toetst dat.
       -DiagnoseNaZichtjaar  Na welke zichtjaren het diagnoseharnas meedraait (ongeveer acht
@@ -176,6 +178,8 @@ if (-not (Test-Path $status)) {
 # tot 6 oktober 2026 een eigen naam, basedata-claims; die claims schrijft nu Run3.
 if ($StartBij -eq 'basedata-allocatie') { $StartBij = 'basedata-run1' }
 if ($StartBij -eq 'basedata-claims')    { $StartBij = 'basedata-run3' }
+# basedata-groen, -water en -bruin, op 1 december 2026 drie stappen, zijn nu samen basedata-bgt-oppervlak (#884).
+if ($StartBij -in 'basedata-groen', 'basedata-water', 'basedata-bruin') { $StartBij = 'basedata-bgt-oppervlak' }
 $script:Overgeslagen = ($StartBij -ne '')
 
 function Write-Regel([string]$Tekst) {
@@ -537,12 +541,16 @@ if (-not $SkipBasedata) {
     Invoke-Stap 'basedata-run1'        '/WriteBasedata/Generate_Run1'
     Invoke-Stap 'basedata-run2'        '/WriteBasedata/Generate_Run2'
     Invoke-Stap 'basedata-run3'        '/WriteBasedata/Generate_Run3'
-    # Run4 (BGT-oppervlakken en -capaciteiten) is alleen voor de indicatoren en kost ruim een uur, maar
-    # alleen in een projectlijn die de landgebruikskaart of het domein Water levert
-    # (ModelParameters/Indicatoren/Domein); in Standaard en RuimteVoorWoningbouw is hij leeg.
-    # RunIndicatoren.ps1 weigert een export met die domeinen zonder deze bestanden.
-    if ($ZonderIndicatorBasedata) { Write-Regel "overslaan : basedata-indicatoren (-ZonderIndicatorBasedata)" }
-    else { Invoke-Stap 'basedata-indicatoren' '/WriteBasedata/Generate_Run4_IndicatorenData' }
+    # Run4 (BGT-oppervlakken en -capaciteiten) is alleen voor de indicatoren, en alleen in een projectlijn
+    # die de landgebruikskaart of het domein Water levert (ModelParameters/Indicatoren/Domein); in Standaard
+    # en RuimteVoorWoningbouw is hij leeg. RunIndicatoren.ps1 weigert een export met die domeinen zonder deze
+    # bestanden. Groen, water en bruin komen eerst, in een eigen stap met de drie kaarten na elkaar (#884).
+    # Elke kaart heeft een fingerprint, dus een kaart die al klopt, wordt alleen gelezen, in deze stap en in Run4.
+    if ($ZonderIndicatorBasedata) { Write-Regel "overslaan : basedata-bgt-oppervlak en basedata-indicatoren (-ZonderIndicatorBasedata)" }
+    else {
+        Invoke-Stap 'basedata-bgt-oppervlak' '/WriteBasedata/Generate_Run4_GroenOpp', '/WriteBasedata/Generate_Run4_WaterOpp', '/WriteBasedata/Generate_Run4_BruinOpp'
+        Invoke-Stap 'basedata-indicatoren'   '/WriteBasedata/Generate_Run4_IndicatorenData'
+    }
     Test-Dictionaries
 } else {
     Test-Invoer 'basedata'
