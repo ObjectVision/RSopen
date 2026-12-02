@@ -305,6 +305,8 @@ Een groepsaggregatie over een partitie levert voor een groep zonder waarden geen
 
 Dat is stil en het propageert. `zichtjaar - max(...)` wordt dan geen null maar 3,4e+38, en een toets als `leeftijd < drempel` geeft daar gewoon FALSE, dus in een wegzeeftoets valt het niet op. Wie later op datzelfde item rekent krijgt wel onzin. `sum` heeft dit niet: die geeft nul op een lege groep, wat zijn eigen valkuil is.
 
+Bij een relatie of een ander geheel getal zonder teken is het kleinste uiterste 0, en dat is een geldig volgnummer. `max(Per_AdminDomain_rel, AdminDomain/AllocDomain_rel)` gaf in `GroeiplafondKern/Woonkern_rel` voor elk blok zonder woonkernvlak kern 0 in plaats van leeg: 0 nulls op 9,1 miljoen blokken (GeoDms20.28.0.m, 2026-12-02). `IsDefined` vangt dat niet, en alles wat zo'n blok via die relatie optelt, komt bij het eerste element terecht. Zet de aggregatie achter een telling van de gedefinieerde waarden: `sum(uint32(IsDefined(x)), rel) > 0 ? max(x, rel) : (0/0)[Eenheid]` (#929).
+
 De reparatie is een expliciete guard op het aantal bijdragende rijen, en die moet dimensieloos zijn omdat de waarde zelf een metriek kan dragen:
 
 ```

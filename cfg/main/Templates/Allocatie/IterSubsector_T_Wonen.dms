@@ -98,7 +98,7 @@ Template IterSubsector_T_Wonen
 		attribute<Bool>         Beschikbaar_VoorBegrenzing          := = Context/ThisIter_rel >= ModelParameters/Advanced/IterVanafWaarWeAfgewezenCellenUitsluitenInAlloc
 		                                                               ? 'Beschikbaar_NaAfgewezenClusters'
 		                                                               : 'Beschikbaar_Init';
-		attribute<Bool>         Beschikbaar                         := Beschikbaar_VoorBegrenzing && BegrenzingStadregio/Binnen, Descr = "Beschikbaar, en in een ronde boven de stadregio binnen wat de stadregio van de cel daar nog mag krijgen (BegrenzingStadregio, #904).";
+		attribute<Bool>         Beschikbaar                         := Beschikbaar_VoorBegrenzing && BegrenzingStadregio/Binnen && BegrenzingKern/Binnen, Descr = "Beschikbaar, in een ronde boven de stadregio binnen wat de stadregio van de cel daar nog mag krijgen (BegrenzingStadregio, #904), en binnen het groeiplafond van de kern (BegrenzingKern, #929).";
 		
 		attribute<Float32>      PotentieleStateNaAllocatie          := MakeDefined(OP/Dichtheid[Geschiktheid_ArgMax_OP], 0f) * float32(Beschikbaar) * AdminDomain/NrHaPerCell, Descr = "Zoek bij het OP met die kan en de hoogste S heeft de bijbehorende dichtheid op, check nog eens op beschikbaarheid, en vertaal dichtheid per ha naar AdminDomain naar ", IntegrityCheck = "Check_of_IsBestOPOokDaarBeschikbaar";
 		attribute<Bool>         Check_of_IsBestOPOokDaarBeschikbaar := ='IsNull(Geschiktheid_ArgMax_OP_sub)' //of er niks in die cell
@@ -155,6 +155,34 @@ Template IterSubsector_T_Wonen
 		                                                            ), Descr = "De zaaglijn binnen de stadregio waarboven de beste cellen samen de ruimte vullen, zoals AllocRegio/Afkapgrens0.";
 		attribute<UInt64>    Afkapgrens             (Stadregio) := Ruimte <= 0f ? null_u64 : MakeDefined(Afkapgrens0, 0u64), Descr = "Leeg als de ruimte op is, nul als de stadregio minder cellen heeft dan de ruimte vraagt.";
 		attribute<Bool>      Binnen        (CompactedAdminDomain) := = Actief ? 'MakeDefined(Geschiktheid > Afkapgrens[Stadregio/Per_CompactedAdminDomain], FALSE)' : 'const(TRUE, CompactedAdminDomain)', Descr = "Mag de cel in deze ronde nog naar deze subsector? In de eigen ronde van de stadregio altijd.";
+	}
+
+	container BegrenzingKern
+	: Descr = "Hoeveel woningen een kern dit zichtjaar nog krijgt, naar het groeiplafond in Context/ThisZichtjaar/Impl/GroeiplafondKern (#929). Per kern telt alle nieuwbouw van dit zichtjaar mee, over de
+				subsectoren, rondes en sequenties, ook die in de harde of zachte plancapaciteit. Een cel in een plan blijft altijd beschikbaar; van de andere cellen bij de kern vallen die onder de zaaglijn van de
+				resterende ruimte af, zodat de zaaglijn van de regio dieper gaat bij andere kernen en wat nergens past restclaim blijft. De subsectoren van wonen kiezen in een iteratie naast elkaar uit dezelfde
+				ruimte, dus binnen een iteratie kan een kern boven zijn plafond komen; de volgende iteratie telt dat mee."
+	{
+		parameter<Bool>      Actief                             := IsDefined(/ModelParameters/Wonen/Groeiplafond/Factor), Descr = "Met een lege factor geldt het plafond niet.";
+		unit<UInt32>         Kern                               := Context/ThisZichtjaar/Impl/GroeiplafondKern/Kern;
+		attribute<Kern>      Kern_rel      (CompactedAdminDomain) := Context/ThisZichtjaar/Impl/GroeiplafondKern/Kern_rel_Compacted;
+		attribute<Bool>      IsPlan        (CompactedAdminDomain) := IsPlancapaciteitNogGeldig && collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, /SourceData/Plancapaciteit/Read/Wonen/Hard/Per_AdminDomain || /SourceData/Plancapaciteit/Read/Wonen/Zacht/Per_AdminDomain), Descr = "Ligt de cel in de harde of zachte plancapaciteit voor wonen, zolang die geldt? Daar snijdt het plafond niet af.";
+		attribute<Float32>   Erbij         (CompactedAdminDomain) := ='max_elem(MakeDefined(value(add('+asItemList('StateVoorAllocatie/Wonen/'+/Classifications/Vastgoed/WP2xVSSH/name)+'), Float32), 0f) - MakeDefined(value(Context/ThisZichtjaar/StateVoorAllocatie/Wonen/Totaal, Float32), 0f), 0f)', Descr = "De woningen die de cel dit zichtjaar tot nu toe kreeg, over alle woningtypen.";
+		attribute<Float32>   Plafond                     (Kern) := Context/ThisZichtjaar/Impl/GroeiplafondKern/Kern/Plafond;
+		attribute<Float32>   Gekregen                    (Kern) := sum(Erbij, Kern_rel);
+		attribute<Float32>   Ruimte                      (Kern) := (Plafond - Gekregen) / float32(#/Classifications/Vastgoed/WP2xVSSH), Descr = "Het deel van wat de kern nog mag krijgen dat deze subsector in deze iteratie mag vullen: de subsectoren van wonen kiezen naast elkaar, dus elk een gelijk deel, zodat ze samen niet boven het plafond komen.";
+
+		attribute<Float32>   Dichtheid     (CompactedAdminDomain) := = HeeftQuotum ? 'max_elem(MakeDefined(OP/Dichtheid[BegrenzingStadregio/ArgMax_OP_sub -> org_rel], 0f)'+AsList(', MakeDefined(OP/Dichtheid[Quotum/Groepen/'+Quotum/ActieveGroep/name+'/ArgMax_OP_sub -> org_rel], 0f)', '')+')' : 'MakeDefined(OP/Dichtheid[BegrenzingStadregio/ArgMax_OP_sub -> org_rel], 0f)', Descr = "De woningen per hectare waarmee de begrenzing een cel telt: het beste pakket van de subsector, en met quotum het dichtste van wat de woningtypegroepen er zouden zetten, want op schaarse grond schuift het quotum naar een dichtere groep en dan zou de kern boven zijn plafond uitkomen.";
+		attribute<Bool>      Dichtbij      (CompactedAdminDomain) := Context/ThisZichtjaar/Impl/GroeiplafondKern/AfstandKern_Compacted <= /ModelParameters/Wonen/Groeiplafond/MaxAfstand / 1[meter], Descr = "Ligt de cel binnen ModelParameters/Wonen/Groeiplafond/MaxAfstand van een BRT-woonkern? Daarbuiten landt alleen nieuwbouw in een plan.";
+		attribute<Float32>   Potentieel    (CompactedAdminDomain) := value(Dichtheid * float32(CompactedAdminDomain/Beschikbaar_VoorBegrenzing && BegrenzingStadregio/Binnen && Dichtbij) * AdminDomain/NrHaPerCell, Float32), Descr = "De woningen die de cel aan de kern kan geven, zonder de cellen die de stadregio al uitsluit.";
+		attribute<UInt64>    Afkapgrens0                 (Kern) := BegrenzingStadregio/MaxGeschiktheid_value - nth_element_weighted(
+		                                                              BegrenzingStadregio/MaxGeschiktheid_value - BegrenzingStadregio/Geschiktheid
+		                                                              , max_elem(Ruimte, 0f)
+		                                                              , Potentieel
+		                                                              , Kern_rel
+		                                                          ), Descr = "De zaaglijn bij de kern waarboven de beste cellen samen de ruimte vullen, zoals BegrenzingStadregio/Afkapgrens0; de cellen in een plan tellen mee, want die vallen niet af.";
+		attribute<UInt64>    Afkapgrens                  (Kern) := Ruimte <= 0f ? null_u64 : MakeDefined(Afkapgrens0, 0u64), Descr = "Leeg als de ruimte op is, nul als de kern minder cellen heeft dan de ruimte vraagt.";
+		attribute<Bool>      Binnen        (CompactedAdminDomain) := = Actief ? 'IsNull(Kern_rel) || IsPlan || (Dichtbij && MakeDefined(BegrenzingStadregio/Geschiktheid > Afkapgrens[Kern_rel], FALSE))' : 'const(TRUE, CompactedAdminDomain)', Descr = "Mag de cel nog naar deze subsector? In een plan altijd, en ook als het studiegebied geen kern heeft.";
 	}
 
 	container Quotum
