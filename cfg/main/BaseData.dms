@@ -442,5 +442,97 @@ container BaseData: using = "Classifications;Units;Geography;ModelParameters"
 		#include<Afleiding_Winkelcentra.dms>
 	}
 	
+	container ZachtePlancapaciteit
+	: Descr = "De begrenzing van de trede 'binnen zachte plancapaciteit' per zoekgebied en zichtjaar (#930). Een zoekgebied is een zacht woningbouwplan of een symbool van de Woningbouwkaart
+				(SourceData/Plancapaciteit/Zoekgebied). In een zichtjaar telt van een zoekgebied zoveel cellen mee als de woningen die het plan tot en met dat zichtjaar fasert nodig hebben, eerst de cellen het
+				dichtst bij het bestaand bebouwd gebied van de eigen gemeente. Zo telt een plan dat later begint pas mee vanaf zijn eerste periode, en bepaalt de omvang van het zoekgebied niet meer hoeveel er in een zichtjaar komt.
+				De overige cellen vallen terug op hun stimulustrede. De zeef verandert niet."
+	{
+		unit<UInt32>  Rapport  := /SourceData/Plancapaciteit/Zoekgebied/Rapport;
+		unit<UInt32>  Fasering := /SourceData/Plancapaciteit/Zoekgebied/Fasering;
+
+		parameter<Float64> WoningenPerCelBijReferentie := float64(convert(value(float32(sqr(AdminDomain/gridsize)), meter2), ha) * ModelParameters/Wonen/ZachtePlancapaciteit/Referentiedichtheid / 1[Woning]), Descr = "De woningen op een cel van AdminDomain bij de referentiedichtheid.";
+
+		unit<UInt32> Kaart := range(uint32, 0, max(Rapport/Kaart_nr)), Descr = "De nummers op Zoekgebied_id.tif, met Kaart_nr gelijk aan id plus een. De capaciteit van een nummer is de som over de zoekgebieden met dat Kaart_nr."
+		{
+			attribute<Float64> Totaal          := sum(/BaseData/ZachtePlancapaciteit/Totaal, /BaseData/ZachtePlancapaciteit/Kaart_rel);
+			attribute<Float64> OppervlakHa     := sum(MakeDefined(Rapport/OppervlakHa, 0d), /BaseData/ZachtePlancapaciteit/Kaart_rel);
+			attribute<Float64> WoningenPerCel  := OppervlakHa > 0d ? max_elem(Totaal / OppervlakHa * float64(convert(value(float32(sqr(AdminDomain/gridsize)), meter2), ha) / 1[ha]), WoningenPerCelBijReferentie) : WoningenPerCelBijReferentie
+			, Descr = "De dichtheid van het plan, maar niet lager dan de referentiedichtheid, zodat een plan met een groot zoekgebied en weinig woningen niet zijn hele zoekgebied laat meetellen.";
+			attribute<UInt32>  NrCellen        := pcount_uint32(/BaseData/ZachtePlancapaciteit/Cel/Kaart_rel), Descr = "De cellen van het zoekgebied op de kaart, binnen het studiegebied.";
+			attribute<SourceData/RegioIndelingen/Gemeente> Gemeente_rel := modus(SourceData/RegioIndelingen/Gemeente/Per_AdminDomain[/BaseData/ZachtePlancapaciteit/Cel/org_rel], /BaseData/ZachtePlancapaciteit/Cel/Kaart_rel), Descr = "De gemeente waarin de meeste cellen van het zoekgebied liggen.";
+			attribute<Float64> Rij             := mean(/BaseData/ZachtePlancapaciteit/Cel/Rij, /BaseData/ZachtePlancapaciteit/Cel/Kaart_rel);
+			attribute<Float64> Kolom           := mean(/BaseData/ZachtePlancapaciteit/Cel/Kolom, /BaseData/ZachtePlancapaciteit/Cel/Kaart_rel);
+		}
+
+		attribute<Kaart>    Kaart_rel    (Rapport)  := (Rapport/Kaart_nr - 1)[Kaart];
+		attribute<Float64>  Woningen     (Fasering) := MakeDefined(/SourceData/Plancapaciteit/Zoekgebied/Woningen, 0d);
+		attribute<Float64>  Onbekend     (Rapport)  := MakeDefined(Rapport/FaseringOnbekend, 0d);
+		attribute<Float64>  Bekend       (Rapport)  := sum(Woningen, Fasering/second_rel), Descr = "De opleveringen met een periode.";
+		attribute<Float64>  Totaal       (Rapport)  := Bekend + Onbekend, Descr = "De capaciteit: de opleveringen met en zonder periode. Niet Bruto, want bij een paar zoekgebieden is de fasering samen groter.";
+		attribute<UInt32>   LaatsteEind  (Rapport)  := max(Woningen > 0d ? /SourceData/Plancapaciteit/Zoekgebied/Periode/EindJaar[Fasering/first_rel] : (0/0)[uint32], Fasering/second_rel), Descr = "Het laatste jaar van de laatste periode met opleveringen; leeg voor een plan zonder fasering.";
+
+		unit<UInt32> Gemeente := unique(Rapport/Gemeentenaam)
+		{
+			attribute<Float64> Bekend := sum(/BaseData/ZachtePlancapaciteit/Bekend, /BaseData/ZachtePlancapaciteit/Gemeente_rel);
+		}
+		attribute<Gemeente> Gemeente_rel (Rapport) := rlookup(Rapport/Gemeentenaam, Gemeente/Values);
+
+		unit<UInt32> BebouwdDoorsnede := geos_overlay_polygon(SourceData/RegioIndelingen/BegrenzingBebouwdGebied/geometry, SourceData/RegioIndelingen/Gemeente/geometry), Descr = "Het bestaand bebouwd gebied, gesneden op de gemeentegrenzen, zodat een kern die aan die van een buurgemeente vastzit per gemeente telt.";
+		unit<UInt32> BebouwdDeel := dms_split_union_polygon(BebouwdDoorsnede/geometry, BebouwdDoorsnede/second_rel), Descr = "De doorsneden in losse vlakken per gemeente, zodat een snipper over de gemeentegrens niet met het oppervlak van de hele kern meetelt."
+		{
+			attribute<SourceData/RegioIndelingen/Gemeente> Gemeente_rel := part_rel;
+			attribute<ha>                                  Oppervlak    := convert(value(float32(area(geometry, float64)), meter2), ha);
+			attribute<Bool>                                IsKern       := Oppervlak >= min_elem(ModelParameters/Wonen/ZachtePlancapaciteit/MinOppervlakKern, max(Oppervlak, Gemeente_rel)[Gemeente_rel]), Descr = "Telt dit vlak als kern waar een zoekgebied vanaf groeit? Ja vanaf MinOppervlakKern, en in een gemeente zonder zo'n vlak het grootste.";
+		}
+		unit<UInt32> Kern := select_with_org_rel(BebouwdDeel/IsKern)
+		{
+			attribute<rdc_meter>                           geometry (poly) := BebouwdDeel/geometry[org_rel];
+			attribute<SourceData/RegioIndelingen/Gemeente> Gemeente_rel    := BebouwdDeel/Gemeente_rel[org_rel];
+		}
+
+		unit<UInt64> Cel := select_with_org_rel(/SourceData/Plancapaciteit/Zoekgebied/Kaart_nr > 0 && AdminDomain/IsCompactedDomain)
+		, Descr = "De cellen in een zoekgebied, binnen het studiegebied, op volgorde gezet per zoekgebied."
+		{
+			attribute<Kaart>   Kaart_rel      := (/SourceData/Plancapaciteit/Zoekgebied/Kaart_nr[org_rel] - 1)[Kaart];
+			attribute<Float64> Rij            := float64(PointRow(org_rel));
+			attribute<Float64> Kolom          := float64(PointCol(org_rel));
+			attribute<Float64> AfstandBebouwd := MakeDefined(
+													dist_info_eq(Kern/geometry, uint32(Kern/Gemeente_rel), AdminDomain/point[org_rel], uint32(Kaart/Gemeente_rel[Kaart_rel]))
+													, float64(/BaseData/Omgeving/BebouwdGebied/AfstandTotUrbanContour/Afstand[AdminDomain/rdc_100m_rel[org_rel]] / 1[meter])
+												)
+			, Descr = "De afstand in meter tot de dichtstbijzijnde kern van de gemeente van het zoekgebied (Kern), vanaf het midden van de cel, zodat een zoekgebied vanaf de eigen kern
+						groeit en niet vanaf de kern van een buurgemeente. Zonder bebouwd gebied in de gemeente de afstand tot elk bebouwd gebied.";
+			attribute<Float64> AfstandMidden  := sqrt(sqr(Rij - Kaart/Rij[Kaart_rel]) + sqr(Kolom - Kaart/Kolom[Kaart_rel])), Descr = "De afstand tot het midden van het zoekgebied in cellen, voor de volgorde binnen een afstand tot het bebouwd gebied, zodat het deel dat meetelt aaneengesloten blijft.";
+			attribute<Float64> Volgorde       := float64(Kaart_rel) * 10000000000d + float64(round(AfstandBebouwd)) * 10000d + AfstandMidden, Descr = "Eerst het zoekgebied, dan de afstand tot het bebouwd gebied op de meter, dan de afstand tot het midden; elke term is kleiner dan de stap van de term ervoor.";
+			attribute<UInt32>  Positie        := uint32(invert(index(Volgorde)));
+			attribute<UInt32>  Rang           := Positie - min(Positie, Kaart_rel)[Kaart_rel], Descr = "De plek van de cel binnen zijn zoekgebied, vanaf 0.";
+		}
+
+		Template Actief_T
+		: Descr = "Welke cellen van de zoekgebieden in een zichtjaar meetellen. Een periode telt als zijn laatste jaar uiterlijk het zichtjaar is. De opleveringen zonder periode komen na de laatste periode
+					met opleveringen van het plan; een plan zonder fasering volgt het aandeel van de gemeente: wat de zoekgebieden van de gemeente tot en met het zichtjaar faseren, gedeeld door alles wat ze met
+					een periode faseren, en zonder gefaseerde zoekgebieden het landelijke aandeel. Een zoekgebied zonder capaciteit telt helemaal mee, zoals voor #930."
+		{
+			parameter<UInt32> Jaar;
+			//
+
+			attribute<Bool>    Telt               (/SourceData/Plancapaciteit/Zoekgebied/Periode) := /SourceData/Plancapaciteit/Zoekgebied/Periode/EindJaar <= Jaar;
+			attribute<Float64> Gefaseerd          (/BaseData/ZachtePlancapaciteit/Rapport)  := sum(/BaseData/ZachtePlancapaciteit/Woningen * float64(Telt[/BaseData/ZachtePlancapaciteit/Fasering/first_rel]), /BaseData/ZachtePlancapaciteit/Fasering/second_rel);
+			parameter<Float64> AandeelLandelijk                                              := sum(Gefaseerd) / sum(/BaseData/ZachtePlancapaciteit/Bekend);
+			attribute<Float64> AandeelGemeente    (/BaseData/ZachtePlancapaciteit/Gemeente) := /BaseData/ZachtePlancapaciteit/Gemeente/Bekend > 0d ? sum(Gefaseerd, /BaseData/ZachtePlancapaciteit/Gemeente_rel) / /BaseData/ZachtePlancapaciteit/Gemeente/Bekend : AandeelLandelijk;
+			attribute<Float64> AandeelOnbekend    (/BaseData/ZachtePlancapaciteit/Rapport)  := IsDefined(/BaseData/ZachtePlancapaciteit/LaatsteEind)
+																								? float64(Jaar > /BaseData/ZachtePlancapaciteit/LaatsteEind)
+																								: AandeelGemeente[/BaseData/ZachtePlancapaciteit/Gemeente_rel];
+			attribute<Float64> TotEnMet           (/BaseData/ZachtePlancapaciteit/Rapport)  := Gefaseerd + /BaseData/ZachtePlancapaciteit/Onbekend * AandeelOnbekend, Descr = "De opleveringen tot en met het zichtjaar.";
+			attribute<Float64> TotEnMetKaart      (/BaseData/ZachtePlancapaciteit/Kaart)    := sum(TotEnMet, /BaseData/ZachtePlancapaciteit/Kaart_rel);
+			attribute<UInt32>  NrActief           (/BaseData/ZachtePlancapaciteit/Kaart)    := /BaseData/ZachtePlancapaciteit/Kaart/Totaal > 0d
+																								? min_elem(uint32(roundUp(TotEnMetKaart / /BaseData/ZachtePlancapaciteit/Kaart/WoningenPerCel)), /BaseData/ZachtePlancapaciteit/Kaart/NrCellen)
+																								: /BaseData/ZachtePlancapaciteit/Kaart/NrCellen;
+			attribute<Bool>    IsActief           (/BaseData/ZachtePlancapaciteit/Cel)      := /BaseData/ZachtePlancapaciteit/Cel/Rang < NrActief[/BaseData/ZachtePlancapaciteit/Cel/Kaart_rel];
+			attribute<Bool>    Per_AdminDomain    (AdminDomain)                             := MakeDefined(IsActief[invert(/BaseData/ZachtePlancapaciteit/Cel/org_rel)], TRUE), Descr = "Waar buiten een zoekgebied.";
+		}
+	}
+
 	#include<Zonneladder.dms>
 }
