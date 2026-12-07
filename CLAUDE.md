@@ -62,6 +62,10 @@ Een harnas dat een vraag uit een issue beantwoordt is tijdelijk en gaat weg zodr
 
 Een sessie start geen run zonder overleg met de coördinatiesessie, of met de gebruiker als er geen coördinatiesessie draait: geen RunAllocatie, RunIndicatoren of ToetsOplevering, en geen GeoDmsRun groter dan een check van een paar items. Toets een wijziging eerst goedkoop (trap 1 of 2 van rs-draaien). Vind je hem goed, commit hem dan op je tak; de coördinatie bundelt de takken van een paar issues in één run, en wat daar niet plausibel uitkomt, wordt een nieuw issue.
 
+## Sessienaam
+
+Geef de sessie na het eerste bericht een naam: project en tak, het issue en een kort onderwerp, zoals "RS-main #904 overloop-kernen" of "RS-Stad #905 groennorm". Een coördinatiesessie krijgt de machine en de datum, zoals "Coördinatie OVSRV08 19-11". Pas de naam aan als het onderwerp verschuift, geef een sessie die je zelf start meteen zo'n naam, en laat een naam staan die de gebruiker zelf gaf. In de desktop-app gaat dat met `mcp__ccd_session_mgmt__set_session_title` en session_id `self` (eerst laden met ToolSearch); de `set_session_title` van claude-code-remote meldt daar succes maar verandert alleen de cloudsessie. Elders haal je de session_id eerst op met `get_session` zonder argument.
+
 ## Takken
 
 `main` is de stam van RSopen. Generiek werk komt op een korte eigen tak vanaf `main` en gaat terug naar `main`: rekenregels, het inlezen van een bron, indicatoren, Descr's, scripts en skills, alles wat in meer dan een project geldt. Een projecttak (`NL2120`, `dgwb-stad`, `dgwb-veenweide` en de andere) haalt `main` binnen wanneer hij het nodig heeft. Wat bij een project hoort blijft op de projecttak: de varianten en hun parameters, het studiegebied, het productieprofiel en de leveringen. Wordt op een projecttak iets generieks gebouwd, zet het dan in een eigen commit en breng die naar `main`.
