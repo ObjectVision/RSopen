@@ -10,12 +10,26 @@
 // Deze file bevat de zgn. baseData die het model nodig heeft voor de verschillende berekeningen/analyses. BaseData zijn altijd afgeleid van de SourceData en soms ontkoppeld (geexporteerd vanuit SourceData).
 // De Data worden on-the-fly gegenereerd of, indien reeds gegenereerd (ontkoppeld), ingelezen vanuit de LocalDataDir.
 //
+// Onderdeel: BaseData: startstaat, vastgoed en werken
+// Herkomst: data NL2120-leveringen landschapsteams (NbS genuanceerd, claimregio's, landschappen) (leveringen
+//   juni tot september 2026; Deltares (kernteam NL2120 en de teams Rivieren, Kust, Veen en Zand; moerasnatuur met
+//   Staatsbosbeheer)); via SourceData/Diversen, SourceData/Diversen/PerDomainT, SourceData/Energie,
+//   SourceData/Landschap, SourceData/Omgevingsrecht/AMvB, SourceData/Omgevingsrecht/EU,
+//   SourceData/RegioIndelingen, SourceData/Vastgoed/BAG, SourceData/Water,
+//   SourceData/Water/RuimteVoorRivierafvoer, SourceData/Water/TeSlap; kennis en rekenregels: afleidingen in RSopen
+//
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 container BaseData: using = "Classifications;Units;Geography;ModelParameters"
 {
 	container BAG_ModelJaar  := = 'SourceData/Vastgoed/BAG/PerJaar/Y'+string(ModelParameters/Model_StartYear), Descr = "Container voor de BAG in het model BAG jaar";
 	container BAG_RecentJaar := = 'SourceData/Vastgoed/BAG/PerJaar/Y'+string(BAG_RecentYear), Descr = "Container voor de BAG in het meest recente BAG jaar";
+	
+	#include<Grondgebruik.dms>
+	#include<Landbouw.dms>
+	#include<RegioIndelingen.dms>
+	#include<Water.dms>
+	#include<Bevolking.dms> //inwoners en huishoudens per cel in het basisjaar (#924)
 	
 	container StartState
 	{
@@ -24,44 +38,68 @@ container BaseData: using = "Classifications;Units;Geography;ModelParameters"
 		#include<BAG_nieuwbouw.dms> //nieuwbouw vanaf model jaar tot recent jaar
 		#include<Landgebruik.dms>
 		#include<Bodemstatistiek.dms>
+		#include<EvidentBenutKaart.dms> //de kaart die de lijsten van evident benut lezen, uit de BGT, de BRT en de BAG (#872)
 		#include<Verdeling_VSSH.dms>
 		#include<WoningtypeEengezins.dms> //het gebouwde aandeel per woningtype binnen eengezins, voor het quotum in de woonallocatie (#847)
+		#include<EengezinsOmzetting.dms> //het aandeel meergezins en de dichtheid per woningtype in de nieuwbouw, voor de omzetting van eengezins naar meergezins bij druk (#879)
 		#include<AlternatieveLISA.dms>
 		#include<VerzorgendBijWonen.dms> //banen per woning in bestaand woongebied, grondslag voor het verzorgend werken in een woon-OP (#710)
 		#include<VerblijfsrecreatieTrends.dms> //trends berekening tbv claims
 		
-		attribute<Verblijfsobject> VBOs_ModelJaar (AdminDomain) := count(BAG_ModelJaar/vbo/geometry, BAG_ModelJaar/vbo/AdminDomain_rel)[Verblijfsobject]
-		, Descr = "Aantal VBOs in het model jaar per AdminDomain"
+		attribute<Verblijfsobject> VBOs_ModelJaar (AdminDomain) := count(BAG_ModelJaar/vbo/geometry, BAG_ModelJaar/vbo/AdminDomain_rel)[Verblijfsobject], Descr = "Aantal VBOs in het model jaar per AdminDomain"
 		{
-			attribute<m2_vbo> Oppervlakte (AdminDomain) := sum(BAG_ModelJaar/VBO/oppervlakte_trunc, BAG_ModelJaar/VBO/AdminDomain_rel)
-			, Descr = "Totale oppervlakte van VBOs in het model jaar per AdminDomain"
-			{
-				container Per_gebruiksdoel :=
-					for_each_nedv(
-						Vastgoed/vbo_gebruiksdoel/name,
-						'sum(
-							BAG_ModelJaar/VBOs/GebruiksdoelSets/'+Vastgoed/vbo_gebruiksdoel/name+'/GebruiksdoelSet/oppervlakte_trunc,
-							BAG_ModelJaar/VBOs/GebruiksdoelSets/'+Vastgoed/vbo_gebruiksdoel/name+'/GebruiksdoelSet/AdminDomain_rel 
-						)',
-						AdminDomain, m2_vbo
-				), Descr = "Oppervlakte van VBOs in het model jaar per AdminDomain, uitgesplitst naar gebruiksdoel";
-			}
-			
-			container Per_gebruiksdoelSrc :=
-				for_each_nedv(
-					Vastgoed/vbo_gebruiksdoel/name
-					,'BAG_ModelJaar/VBOs/GebruiksdoelSets/'+Vastgoed/vbo_gebruiksdoel/name+'/GebruiksdoelSet/count_Per_AdminDomain'
-					, AdminDomain
-					, Verblijfsobject
-			), Descr = "Aantal VBOs in het model jaar per AdminDomain, uitgesplitst naar gebruiksdoel";
-			
-			container Per_gebruiksdoel    :=
-				for_each_nedv(
-					Vastgoed/vbo_gebruiksdoel/name
-					,'Per_gebruiksdoelSrc/'+Vastgoed/vbo_gebruiksdoel/name+' / AdminDomain/NrHaPerCell'
-					, AdminDomain
-					, vbo_ha
-			), Descr = "Aantal VBOs per ha in het model jaar per AdminDomain, uitgesplitst naar gebruiksdoel";
+			attribute<m2_vbo> Oppervlakte (AdminDomain) := sum(BAG_ModelJaar/VBO/oppervlakte_trunc, BAG_ModelJaar/VBO/AdminDomain_rel), Descr = "Totale oppervlakte van VBOs in het model jaar per AdminDomain";
+		}
+
+		container KantoorDominantie
+		: Descr = "Waar is zakelijke dienstverlening in het basisjaar de dominante werksubsector? Bron voor de verdikkingsingrepen van #668: de potentieelondergrens in de dichtheid, de voorrangstrede en de zeefvrijstellingen gelden alleen op deze cellen. Bewust op de basisjaarstand verankerd, net als de rest van de potentieel- en zeefketen, zodat er geen kringverwijzing met de allocatie ontstaat."
+		{
+			attribute<Float32> KantoorBanen      (AdminDomain) := (/BaseData/StartState/StateBasisjaar/State/Werken/Zak_dienstverlening[float32]), Descr = "Kantoorbanen in het basisjaar per cel van 25 meter.";
+			attribute<Float32> WerkBanen         (AdminDomain) := (/BaseData/StartState/StateBasisjaar/State/Werken/Industrie_energie[float32]
+			                                                      + /BaseData/StartState/StateBasisjaar/State/Werken/Bouw_installatie[float32]
+			                                                      + /BaseData/StartState/StateBasisjaar/State/Werken/Logistiek_vervoer[float32]
+			                                                      + /BaseData/StartState/StateBasisjaar/State/Werken/Detailhandel_consumentendiensten[float32]
+			                                                      + /BaseData/StartState/StateBasisjaar/State/Werken/Zak_dienstverlening[float32]
+			                                                      + /BaseData/StartState/StateBasisjaar/State/Werken/Overheid_kw_diensten[float32]), Descr = "Alle werkbanen in het basisjaar per cel van 25 meter.";
+			attribute<Float32> KantoorAandeel    (AdminDomain) := MakeDefined(KantoorBanen / WerkBanen, 0f), Descr = "Aandeel van kantoor in de werkbanen van de cel; 0 waar geen werk is.";
+			attribute<Bool>    IsKantoorDominant (AdminDomain) := KantoorBanen > 0f && KantoorAandeel >= /ModelParameters/Werken/KantoorDominantieDrempel
+			                                                      && WerkBanen >= /ModelParameters/Werken/VerdikkingsMinimumStand_Kantoor, Descr = "Cel waar kantoor de werkstand domineert. Op deze cellen is toewijzing aan kantoor verdikking van de bestaande voorraad en geen nieuwbouw.";
+			attribute<Float32> WerkBanenWaarKantoorDominant (AdminDomain) := IsKantoorDominant ? WerkBanen : 0f, Descr = "De werkstand op de dominante cellen, als grondslag voor de potentieelondergrens; elders 0, zodat een max_elem daar niets doet.";
+		}
+
+		container OverheidDominantie
+		: Descr = "Waar is overheid en kwartaire diensten in het basisjaar de dominante werksubsector, en staat er genoeg om van een instelling te kunnen spreken? Bron voor de verdikkingsingrepen van #668 voor deze subsector,
+					naar het patroon van KantoorDominantie hierboven en met dezelfde verankering op de basisjaarstand. Het verschil is de ondergrens
+					VerdikkingsMinimumStand_Overheid: LISA schrijft elke vestiging op haar inschrijfadres, dus zonder ondergrens maakt een stichting of praktijk aan huis die woning tot een dominante cel; zie de
+					parameter."
+		{
+			attribute<Float32> OverheidBanen      (AdminDomain) := /BaseData/StartState/StateBasisjaar/State/Werken/Overheid_kw_diensten[float32], Descr = "Banen van overheid en kwartaire diensten in het basisjaar per cel van 25 meter.";
+			attribute<Float32> WerkBanen          (AdminDomain) := KantoorDominantie/WerkBanen, Descr = "Alle werkbanen in het basisjaar per cel. Dezelfde som als bij KantoorDominantie; hier hergebruikt in plaats van herhaald, zodat de twee maskers per constructie dezelfde noemer hebben.";
+			attribute<Float32> OverheidAandeel    (AdminDomain) := MakeDefined(OverheidBanen / WerkBanen, 0f), Descr = "Aandeel van deze subsector in de werkbanen van de cel; 0 waar geen werk is.";
+			attribute<Bool>    IsOverheidDominant (AdminDomain) := OverheidBanen > 0f
+			                                                       && OverheidAandeel >= /ModelParameters/Werken/KantoorDominantieDrempel
+			                                                       && WerkBanen >= /ModelParameters/Werken/VerdikkingsMinimumStand_Overheid
+			, Descr = "Cel waar deze subsector de werkstand domineert en die stand groot genoeg is om een instelling te zijn. Deelt de dominantiedrempel met kantoor, want die vraag is dezelfde; de ondergrens is eigen.";
+			attribute<Float32> WerkBanenWaarOverheidDominant (AdminDomain) := IsOverheidDominant ? WerkBanen : 0f, Descr = "De werkstand op de dominante cellen, als grondslag voor de potentieelondergrens; elders 0, zodat een max_elem daar niets doet.";
+		}
+
+		container Opleggingsmasker
+		: Descr = "Waar mag het model een ander grondgebruik neerzetten dan er nu ligt? Een masker over het AdminDomain, gedeeld door iedereen die die vraag stelt (#661): Templates/VariantData_T bij
+					ExogeenOpleggen, Templates/VariantData/Natuur/NatuurAlloc_T en Diagnose/Natuur/Overzicht lezen alle drie dit item, zodat de natuurallocatie geen natuur op hoofdwegen, spoor, vliegvelden en
+					begraafplaatsen kan zetten. HeeftPanden staat er bewust naast en niet in; zie de toelichting daar."
+		{
+			attribute<Bool> IsBestaandBebouwdGebied (AdminDomain) := /BaseData/Omgeving/BebouwdGebied/UrbanContour, Descr = "Bestaand bebouwd gebied volgens de eigen begrenzing, peiljaar uit ModelParameters/BegrenzingBebouwdGebied_jaar. Dat zijn vlakken op volle resolutie, dus dorpen en dorpsranden vallen erbinnen en verspreide bebouwing erbuiten. Zie #641 voor waarom de oplegging hier vervalt.";
+
+			attribute<Bool> IsExogeenGrondgebruik   (AdminDomain) := /BaseData/StartState/Bodemstatistiek/IsExogeen, Descr = "Grondgebruik dat het model niet omzet: hoofdwegen, spoorwegen, vliegvelden en begraafplaatsen, de groep Infra plus Begraafplaats uit de CBS-bodemstatistiek, dezelfde vlag waarmee de landgebruikskaart deze cellen ongemoeid laat. Op verzoek vanuit Deltares (#661), nadat de veenlevering natuur over Schiphol heen legde.";
+
+			attribute<Bool> MagOpleggen             (AdminDomain) := !IsBestaandBebouwdGebied && !IsExogeenGrondgebruik, Descr = "Mag een exogene levering deze cel raken? In alle varianten hetzelfde; valt de oplegging weg, dan blijft de bebouwing staan en gaat het gebied via Bouwregime hooguit op slot voor nieuwbouw.
+						De pandentoets zit hier niet in (#661): een levering zegt waar iets moet komen en heeft die afweging al gemaakt, een allocatie kiest zelf en kan uitwijken naar een onbebouwde cel binnen
+						dezelfde claimregio, dus alleen die tweede leest HeeftPanden.";
+
+			attribute<Bool> HeeftPanden             (AdminDomain) := ='/SourceData/Vastgoed/BAG/PerJaar/Y'+string(/ModelParameters/BAG_RecentYear)+'/pand/Counts/Per_AdminDomain > 0f', Descr = "Staat er een BAG-pand in de cel, geheel of gedeeltelijk? De pandentoets op 25 m van het model; de natuurallocatie van #661 leest hem, en sinds #770 ook de zichtjaar-zeef voor zon en wind via
+						Zeef_T/Src/HeeftPandenInCelInBasisjaar. Alle panden, niet alleen woonpanden, want #630 laat ook een schuur of een bedrijfspand staan. Peiljaar is het meest recente BAG-jaar en niet het
+						modeljaar, want de nieuwbouw tussen die twee komt via BaseData/StartState/BAG_nieuwbouw in de stand; de prijs is dat een pand dat na het modeljaar gesloopt is hier nog meetelt. De
+						landbouwzeef heeft geen pandentoets; of zij er een hoort te krijgen staat open in #605.";
 		}
 	}
 	
@@ -70,11 +108,14 @@ container BaseData: using = "Classifications;Units;Geography;ModelParameters"
 		#include<PandFootprint_baan.dms>
 	}
 	
+	#include<Wegennet.dms>
+
 	container Omgeving
 	{
 		#include<OV_Reistijd.dms>
+		#include<Grondprijs.dms> //de hedonische grondprijs per cel van 100 m uit de NVM-verkopen, naar de methode van Stad en Land
 		
-		attribute<Bool>   IsSlappeBodem               (AdminDomain) := /SourceData/Water/TeSlap/IsSlap_25mtr;
+		attribute<Bool>   IsSlappeBodem (AdminDomain) := /SourceData/Water/TeSlap/IsSlap_25mtr;
 		
 		container RuimteVoorRivierafvoer
 		{
@@ -114,76 +155,63 @@ container BaseData: using = "Classifications;Units;Geography;ModelParameters"
 			}
 		}
 		
-		attribute <bool> UrbanContour (AdminDomain) := /SourceData/RegioIndelingen/BegrenzingBebouwdGebied/Is_BebouwdGebied
-		, Descr = "Bestaand bebouwd gebied volgens de eigen begrenzing per peiljaar, ModelParameters/BegrenzingBebouwdGebied_jaar. Sinds #749 leest Omgeving/UrbanContour dezelfde begrenzing, dus het model kent
-					een definitie van bestaand bebouwd gebied; RondBevolkingskern hieronder is een andere grootheid, buffers rond kernen boven of onder een inwonertal, waarvoor de bevolkingskernindeling de bron
-					is omdat de begrenzing geen inwonertal draagt.";
-
-		container KantoorDominantie
-		: Descr = "Waar is zakelijke dienstverlening in het basisjaar de dominante werksubsector? Bron voor de verdikkingsingrepen van #668: de potentieelvloer in de dichtheid, de voorrangstrede en de zeefvrijstellingen gelden alleen op deze cellen. Bewust op de basisjaarstand verankerd, net als de rest van de potentieel- en zeefketen, zodat er geen kringverwijzing met de allocatie ontstaat."
+		container BebouwdGebied
+		: Descr = "Het bestaande bebouwde gebied en wat ervan is afgeleid: de begrenzing per peiljaar, de buffers rond de kernen naar inwonertal, en de grote kernen met de rand van het stedelijke vrijstaande pakket (#847)."
 		{
-			attribute<Float32> KantoorBanen      (AdminDomain) := (/BaseData/StartState/StateBasisjaar/State/Werken/Zak_dienstverlening[float32]), Descr = "Kantoorbanen in het basisjaar per cel van 25 meter.";
-			attribute<Float32> WerkBanen         (AdminDomain) := (/BaseData/StartState/StateBasisjaar/State/Werken/Nijverheid[float32]
-			                                                      + /BaseData/StartState/StateBasisjaar/State/Werken/Logistiek[float32]
-			                                                      + /BaseData/StartState/StateBasisjaar/State/Werken/Detailhandel[float32]
-			                                                      + /BaseData/StartState/StateBasisjaar/State/Werken/Ov_consumentendiensten[float32]
-			                                                      + /BaseData/StartState/StateBasisjaar/State/Werken/Zak_dienstverlening[float32]
-			                                                      + /BaseData/StartState/StateBasisjaar/State/Werken/Overheid_kw_diensten[float32]), Descr = "Alle werkbanen in het basisjaar per cel van 25 meter.";
-			attribute<Float32> KantoorAandeel    (AdminDomain) := MakeDefined(KantoorBanen / WerkBanen, 0f), Descr = "Aandeel van kantoor in de werkbanen van de cel; 0 waar geen werk is.";
-			attribute<Bool>    IsKantoorDominant (AdminDomain) := KantoorBanen > 0f && KantoorAandeel >= /ModelParameters/Werken/KantoorDominantieDrempel
-			                                                      && WerkBanen >= /ModelParameters/Werken/VerdikkingsMinimumStand_Kantoor, Descr = "Cel waar kantoor de werkstand domineert. Op deze cellen is toewijzing aan kantoor verdikking van de bestaande voorraad en geen nieuwbouw.";
-			attribute<Float32> WerkBanenWaarKantoorDominant (AdminDomain) := IsKantoorDominant ? WerkBanen : 0f, Descr = "De werkstand op de dominante cellen, als grondslag voor de potentieelvloer; elders 0, zodat een max_elem daar niets doet.";
+			attribute <bool> UrbanContour (AdminDomain) := /SourceData/RegioIndelingen/BegrenzingBebouwdGebied/Is_BebouwdGebied, Descr = "Bestaand bebouwd gebied volgens de eigen begrenzing per peiljaar, ModelParameters/BegrenzingBebouwdGebied_jaar. Sinds #749 leest Omgeving/BebouwdGebied/UrbanContour dezelfde begrenzing, dus het model kent
+						een definitie van bestaand bebouwd gebied; RondBevolkingskern hieronder is een andere grootheid, buffers rond kernen boven of onder een inwonertal, waarvoor de bevolkingskernindeling de bron
+						is omdat de begrenzing geen inwonertal draagt.";
+
+			container AfstandTotUrbanContour := AfstandTot_T(UrbanContour), Descr = "De afstand tot het bestaand bebouwd gebied van BegrenzingBebouwdGebied_jaar, de term ln_dist_urbancontour in de geschiktheid van werken. De schatting gebruikt de contour van 2000, de simulatie meet vanaf de begrenzing van nu (#911).";
+
+			Template AfstandTot_T
+			: Descr = "De afstand per cel van 100 m, het rooster van de schatting, tot de dichtstbijzijnde cel van 100 m met bebouwd gebied, begrensd op minimaal 1 km zoals de afstand tot de contour in de schatting (SourceData/Diversen/PerDomainT)."
+			{
+				attribute<Bool>  IsBebouwd      (AdminDomain);
+
+				attribute<Bool>  IsBebouwd_100m (rdc_100m)    := MakeDefined(max(uint8(IsBebouwd), AdminDomain/rdc_100m_rel), 0b) > 0b, Descr = "Een cel van 100 m telt als bebouwd als een van zijn cellen van AdminDomain bebouwd is.";
+				unit<UInt64>     Cel                          := select_with_org_rel(IsBebouwd_100m);
+				attribute<meter> Weerstand      (rdc_100m)    := const(value(/Geography/perGridsize/size_100m/gridsize, meter), rdc_100m);
+				attribute<meter> Afstand        (rdc_100m)    := GridDist(Weerstand, Cel/org_rel, const(0[meter], Cel));
+				attribute<km>    Afstand_km     (rdc_100m)    := max_elem(convert(Afstand, km), 1[km]);
+			}
+
+			container RondBevolkingskern 
+			{
+				attribute<Bool> Is100kPlus (AdminDomain) := BaseData/RegioIndelingen/BegrenzingBebouwdGebied/Make_PopK_Buffers/isMeerdan100Kinw/select/split_geometry/MetBuffer/Is_Buffer, Label = "100K", Descr = "Een buffer van een kilometer rond de kernen in deze populatieklasse.";
+				attribute<Bool> Is20kPlus  (AdminDomain) := BaseData/RegioIndelingen/BegrenzingBebouwdGebied/Make_PopK_Buffers/isMeerdan20Kinw/select/split_geometry/MetBuffer/Is_Buffer, Label = "25K", Descr = "Een buffer van een kilometer rond de kernen in deze populatieklasse.";
+				attribute<Bool> Is20kMin   (AdminDomain) := BaseData/RegioIndelingen/BegrenzingBebouwdGebied/Make_PopK_Buffers/isMinderdan20Kinw/select/split_geometry/MetBuffer/Is_Buffer, Label = "20K", Descr = "Een buffer van een kilometer rond de kernen in deze populatieklasse.";
+			}
+
+			unit<UInt32> GroteKern := select_with_org_rel(/SourceData/RegioIndelingen/BegrenzingBebouwdGebied/Populatie >= /ModelParameters/Wonen/StedelijkVrijstaandEGVS_MinimumInwonersKern)
+			, Descr = "De bebouwde gebieden met minstens StedelijkVrijstaandEGVS_MinimumInwonersKern inwoners, uit de CBS-vierkanten zoals Populatie ze telt."
+			{
+				attribute<rdc_meter> geometry (poly) := /SourceData/RegioIndelingen/BegrenzingBebouwdGebied/geometry[org_rel];
+			}
+			unit<UInt32> RandBebouwdGebied := dms_split_polygon(GroteKern/geometry)
+			, Descr = "De vlakken van de grote kernen, los van elkaar, met de rand van het stedelijke vrijstaande pakket eromheen; dezelfde opbouw als de buffers rond de bebouwde gebieden in SourceData/RegioIndelingen."
+			{
+				attribute<rdc_meter> Buffer (poly) := dms_buffer_multi_polygon(geometry, float64(/ModelParameters/Wonen/StedelijkVrijstaandEGVS_UrbanContourBuffer / 1[meter]), 4b);
+			}
+			attribute<Bool>   Calc_BebouwdGebiedMetRand  (AdminDomain) := IsDefined(poly2grid(RandBebouwdGebied/Buffer, AdminDomain)), Descr = "De grote kernen met hun rand, vergrid; de buffer bevat het vlak zelf. Het bufferen kost ruim een halve minuut, daarom ontkoppeld.";
+			parameter<String> FileName_BebouwdGebiedMetRand            := '%LocalDataProjDir%/BaseData/Omgeving/BebouwdGebiedMetRand_'+/ModelParameters/BegrenzingBebouwdGebied_jaar+'_'+string(uint32(/ModelParameters/Wonen/StedelijkVrijstaandEGVS_UrbanContourBuffer / 1[meter]))+'m_kern'+string(uint32(/ModelParameters/Wonen/StedelijkVrijstaandEGVS_MinimumInwonersKern))+'_'+/ModelParameters/StudyArea+'_'+/ModelParameters/Advanced/AdminDomain_ref+'.tif', Descr = "Het pad zonder hash; DecoupledFile_T zet de hash erin en geeft het pad door als StorageFile.";
+			parameter<String> Fingerprint_BebouwdGebiedMetRand         :=
+				  'bbg_boundary_year=' + /ModelParameters/BegrenzingBebouwdGebied_jaar
+				+ ';buffer_m='         + string(/ModelParameters/Wonen/StedelijkVrijstaandEGVS_UrbanContourBuffer / 1[meter])
+				+ ';min_inwoners_kern=' + string(/ModelParameters/Wonen/StedelijkVrijstaandEGVS_MinimumInwonersKern)
+				+ ';inwoners=CBS_vierkanten_Y2023'
+				+ ';zone=grote_kernen_met_rand'
+				+ ';quad_segments=4'
+				+ ';admin_grid='       + /ModelParameters/Advanced/AdminDomain_ref
+				+ ';study_area='       + /ModelParameters/StudyArea
+			, Descr = "De invoeren die de tif bepalen: het peiljaar van de begrenzing, de bufferbreedte, de inwonergrens en de jaargang van de inwoners, de afbakening (alleen de grote kernen), het aantal segmenten per kwartcirkel van de buffer, het raster en het studiegebied.";
+			container         Decoupling_BebouwdGebiedMetRand          := /Templates/DecoupledFile_T(FileName_BebouwdGebiedMetRand, Fingerprint_BebouwdGebiedMetRand, 'Write_BebouwdGebiedMetRand');
+			attribute<Bool>   Write_BebouwdGebiedMetRand (AdminDomain) := Calc_BebouwdGebiedMetRand, StorageName = "=Decoupling_BebouwdGebiedMetRand/StorageFile", StorageType = "tif", Descr = "Schrijft de kaart eenmalig weg, zonder zijbestand; dat volgt via Make_BebouwdGebiedMetRand.";
+			attribute<Bool>   Make_BebouwdGebiedMetRand  (AdminDomain) := Write_BebouwdGebiedMetRand, ExplicitSuppliers = "Decoupling_BebouwdGebiedMetRand/Write_Fingerprint", Descr = "Maakt het bestand en daarna het zijbestand; vraag dit item en niet Write_BebouwdGebiedMetRand.";
+			attribute<Bool>   Read_BebouwdGebiedMetRand  (AdminDomain) : StorageName = "=Decoupling_BebouwdGebiedMetRand/StorageFile", StorageType = "tif", StorageReadOnly = "TRUE";
+			attribute<Bool>   BebouwdGebiedMetRand       (AdminDomain) := = Decoupling_BebouwdGebiedMetRand/MayReuse ? 'Read_BebouwdGebiedMetRand' : 'Make_BebouwdGebiedMetRand', Descr = "De stedelijke zone: het bebouwde gebied van de grote kernen met hun rand, ontkoppeld; het toepassingsgebied BebouwdGebiedMetRand leest dit item (#847).";
 		}
 
-		container OverheidDominantie
-		: Descr = "Waar is overheid en kwartaire diensten in het basisjaar de dominante werksubsector, en staat er genoeg om van een instelling te kunnen spreken? Bron voor de verdikkingsingrepen van #668 voor deze subsector,
-					naar het patroon van KantoorDominantie hierboven en met dezelfde verankering op de basisjaarstand. Het verschil is de ondergrens
-					VerdikkingsMinimumStand_Overheid: LISA schrijft elke vestiging op haar inschrijfadres, dus zonder ondergrens maakt een stichting of praktijk aan huis die woning tot een dominante cel; zie de
-					parameter."
-		{
-			attribute<Float32> OverheidBanen      (AdminDomain) := /BaseData/StartState/StateBasisjaar/State/Werken/Overheid_kw_diensten[float32], Descr = "Banen van overheid en kwartaire diensten in het basisjaar per cel van 25 meter.";
-			attribute<Float32> WerkBanen          (AdminDomain) := KantoorDominantie/WerkBanen, Descr = "Alle werkbanen in het basisjaar per cel. Dezelfde som als bij KantoorDominantie; hier hergebruikt in plaats van herhaald, zodat de twee maskers per constructie dezelfde noemer hebben.";
-			attribute<Float32> OverheidAandeel    (AdminDomain) := MakeDefined(OverheidBanen / WerkBanen, 0f), Descr = "Aandeel van deze subsector in de werkbanen van de cel; 0 waar geen werk is.";
-			attribute<Bool>    IsOverheidDominant (AdminDomain) := OverheidBanen > 0f
-			                                                       && OverheidAandeel >= /ModelParameters/Werken/KantoorDominantieDrempel
-			                                                       && WerkBanen >= /ModelParameters/Werken/VerdikkingsMinimumStand_Overheid
-			, Descr = "Cel waar deze subsector de werkstand domineert en die stand groot genoeg is om een instelling te zijn. Deelt de dominantiedrempel met kantoor, want die vraag is dezelfde; de ondergrens is eigen.";
-			attribute<Float32> WerkBanenWaarOverheidDominant (AdminDomain) := IsOverheidDominant ? WerkBanen : 0f, Descr = "De werkstand op de dominante cellen, als grondslag voor de potentieelvloer; elders 0, zodat een max_elem daar niets doet.";
-		}
-
-		container Opleggingsmasker
-		: Descr = "Waar mag het model een ander grondgebruik neerzetten dan er nu ligt? Een masker over het AdminDomain, gedeeld door iedereen die die vraag stelt (#661): Templates/VariantData_T bij
-					ExogeenOpleggen, Templates/VariantData/Natuur/NatuurAlloc_T en Diagnose/Natuur/Overzicht lezen alle drie dit item, zodat de natuurallocatie geen natuur op hoofdwegen, spoor, vliegvelden en
-					begraafplaatsen kan zetten. HeeftPanden staat er bewust naast en niet in; zie de toelichting daar."
-		{
-			attribute<Bool> IsBestaandBebouwdGebied (AdminDomain) := /BaseData/Omgeving/UrbanContour
-			, Descr = "Bestaand bebouwd gebied volgens de eigen begrenzing, peiljaar uit ModelParameters/BegrenzingBebouwdGebied_jaar. Dat zijn vlakken op volle resolutie, dus dorpen en dorpsranden vallen erbinnen en verspreide bebouwing erbuiten. Zie #641 voor waarom de oplegging hier vervalt.";
-
-			attribute<Bool> IsExogeenGrondgebruik   (AdminDomain) := /BaseData/StartState/Bodemstatistiek/IsExogeen
-			, Descr = "Grondgebruik dat het model niet omzet: hoofdwegen, spoorwegen, vliegvelden en begraafplaatsen, de groep Infra plus Begraafplaats uit de CBS-bodemstatistiek, dezelfde vlag waarmee de landgebruikskaart deze cellen ongemoeid laat. Op verzoek vanuit Deltares (#661), nadat de veenlevering natuur over Schiphol heen legde.";
-
-			attribute<Bool> MagOpleggen             (AdminDomain) := !IsBestaandBebouwdGebied && !IsExogeenGrondgebruik
-			, Descr = "Mag een exogene levering deze cel raken? In alle varianten hetzelfde; valt de oplegging weg, dan blijft de bebouwing staan en gaat het gebied via Bouwregime hooguit op slot voor nieuwbouw.
-						De pandentoets zit hier niet in (#661): een levering zegt waar iets moet komen en heeft die afweging al gemaakt, een allocatie kiest zelf en kan uitwijken naar een onbebouwde cel binnen
-						dezelfde claimregio, dus alleen die tweede leest HeeftPanden.";
-
-			attribute<Bool> HeeftPanden             (AdminDomain) := ='/SourceData/Vastgoed/BAG/PerJaar/Y'+string(/ModelParameters/BAG_RecentYear)+'/pand/Counts/Per_AdminDomain > 0f'
-			, Descr = "Staat er een BAG-pand in de cel, geheel of gedeeltelijk? De pandentoets op 25 m van het model; de natuurallocatie van #661 leest hem, en sinds #770 ook de zichtjaar-zeef voor zon en wind via
-						Zeef_T/Src/HeeftPandenInCelInBasisjaar. Alle panden, niet alleen woonpanden, want #630 laat ook een schuur of een bedrijfspand staan. Peiljaar is het meest recente BAG-jaar en niet het
-						modeljaar, want de nieuwbouw tussen die twee komt via BaseData/StartState/BAG_nieuwbouw in de stand; de prijs is dat een pand dat na het modeljaar gesloopt is hier nog meetelt. De
-						landbouwzeef heeft geen pandentoets; of zij er een hoort te krijgen staat open in #605.";
-		}
-		
-		container RondBevolkingskern 
-		{
-			attribute<Bool> Is100kPlus (AdminDomain) := SourceData/RegioIndelingen/BegrenzingBebouwdGebied/Maak_PopK_Buffers/isMeerdan100Kinw/select/split_geometry/MetBuffer/Is_Buffer
-			, Label = "100K", Descr = "Een buffer van een kilometer rond de kernen in deze populatieklasse.";
-			attribute<Bool> Is20kPlus  (AdminDomain) := SourceData/RegioIndelingen/BegrenzingBebouwdGebied/Maak_PopK_Buffers/isMeerdan20Kinw/select/split_geometry/MetBuffer/Is_Buffer
-			, Label = "25K", Descr = "Een buffer van een kilometer rond de kernen in deze populatieklasse.";
-			attribute<Bool> Is20kMin   (AdminDomain) := SourceData/RegioIndelingen/BegrenzingBebouwdGebied/Maak_PopK_Buffers/isMinderdan20Kinw/select/split_geometry/MetBuffer/Is_Buffer
-			, Label = "20K", Descr = "Een buffer van een kilometer rond de kernen in deze populatieklasse.";
-		}
-		
 		attribute<Float32> BelevingLandschap (AdminDomain) := SourceData/Diversen/Per_AdminDomain/BelevingLandschap/NoMissing
 		{
 			attribute<Bool> IsKleinerDanZesPunt5  (AdminDomain) := . < 6.5f              , Descr = "Beleving landschap score is lager dan 6.5";
@@ -194,8 +222,7 @@ container BaseData: using = "Classifications;Units;Geography;ModelParameters"
 			attribute<Bool> IsHoog                (AdminDomain) := IsGroterDanZeven      , Descr = "Beleving landschap score is hoog (hoger dan 7.0)";
 			attribute<Bool> IsZeerHoog            (AdminDomain) := IsGroterDanZevenPunt3 , Descr = "Beleving landschap score is zeer hoog (hoger dan 7.3)";
 			attribute<Bool> IsZeerZeerHoog        (AdminDomain) := . > 7.6f              , Descr = "Beleving landschap score is zeer zeer hoog (hoger dan 7.6)";
-			attribute<Float32> Potential          (AdminDomain) := potential(., Distmatrices/Impl_25m/pot2000m/PotRange/rev_dist_scaled) / sum(Distmatrices/Impl_25m/pot2000m/PotRange/rev_dist_scaled)
-			, Descr = "Potentiaal van de beleving landschap score binnen 2km, gebaseerd op een omgekeerde afstandsvervalfunctie"
+			attribute<Float32> Potential          (AdminDomain) := potential(., Distmatrices/Impl_25m/pot2000m/PotRange/rev_dist_scaled) / sum(Distmatrices/Impl_25m/pot2000m/PotRange/rev_dist_scaled), Descr = "Potentiaal van de beleving landschap score binnen 2km, gebaseerd op een omgekeerde afstandsvervalfunctie"
 			{
 				attribute<Bool> IsGroterDanZeven      (AdminDomain) := . >= 7.0f , Descr = "Beleving landschap score is groter dan of gelijk aan 7.0";
 				attribute<Bool> IsGroterDanZevenPunt3 (AdminDomain) := . >= 7.3f , Descr = "Beleving landschap score is groter dan of gelijk aan 7.3";
@@ -211,65 +238,36 @@ container BaseData: using = "Classifications;Units;Geography;ModelParameters"
 				}
 			}
 		}
-		
-		attribute<Classifications/Overstromingsgevaarzonering/zoneringK> Overstromingsgevaarzonering (AdminDomain) := SourceData/Water/Overstromingsgevaarzonering;
-		
-		attribute<meter>  Overstromingsdiepte         (AdminDomain) := SourceData/Water/Dieptekaart[meter], Descr = "Gemiddelde overstromingsdiepte in meters";
-		attribute<meter>  OverstromingsdiepteOud      (AdminDomain) := value(SourceData/Water/DieptekaartOud == -9999f ? const(0f, AdminDomain) : SourceData/Water/DieptekaartOud, meter), Descr = "Gemiddelde overstromingsdiepte in meters";
-		
-		attribute<Bool>   NietOverstroombaar          (AdminDomain) := IsNull(Overstromingsdiepte) || Overstromingsdiepte <= 0[meter]
-		, Descr = "De dieptelezing van hoge grond: de maximumdieptekaart geeft hier geen overstroming; de terugval van de fysisch-geografische lezing hieronder (#698). Het zwaartepunt zit in de null en niet in
-					de nul: bijna alle cellen die hier uitkomen hebben helemaal geen waarde in de kaart, en die null staat expliciet, omdat de betekenis van die tak verschoof toen de bergingsgrens van tien
-					meter uit de dieptekaart naar ModelParameters/Waterberging/Maximum_Waterschijf verhuisde (#665).";
 
-		attribute<Bool>   HogeGronden                 (AdminDomain) := IsDefined(SourceData/Landschap/BasiskaartNatuurlijkSysteemNederlandK/BNSN_rel_AdminDomain)
-		                                                               ? Classifications/Landschap/BasiskaartNatuurlijkSysteemNederlandK/IsHoogNederland[SourceData/Landschap/BasiskaartNatuurlijkSysteemNederlandK/BNSN_rel_AdminDomain]
-		                                                               : NietOverstroombaar
+		container Overstroming
+		: Descr = "De overstromingskaarten op het AdminDomain: de gevaarzonering, de maximale overstromingsdiepte en de cellen waar de dieptekaart geen overstroming geeft."
+		{
+			attribute<Classifications/Overstromingsgevaarzonering/zoneringK> Overstromingsgevaarzonering (AdminDomain) := SourceData/Water/Overstromingsgevaarzonering;
+			attribute<meter>  Overstromingsdiepte (AdminDomain) := SourceData/Water/Dieptekaart[meter], Descr = "Gemiddelde overstromingsdiepte in meters";
+
+			attribute<Bool>   NietOverstroombaar  (AdminDomain) := IsNull(Overstromingsdiepte) || Overstromingsdiepte <= 0[meter], Descr = "De dieptelezing van hoge grond: de maximumdieptekaart geeft hier geen overstroming; de terugval van de fysisch-geografische lezing hieronder (#698). Het zwaartepunt zit in de null en niet in
+						de nul: bijna alle cellen die hier uitkomen hebben helemaal geen waarde in de kaart, en die null staat expliciet, omdat de betekenis van die tak verschoof toen de bergingsgrens van tien
+						meter uit de dieptekaart naar ModelParameters/Waterberging/Maximum_Waterschijf verhuisde (#665).";
+		}
+
+		attribute<Bool>   HogeGronden   (AdminDomain) := IsDefined(SourceData/Landschap/BasiskaartNatuurlijkSysteemNederlandK/BNSN_rel_AdminDomain)
+		                                                 ? Classifications/Landschap/BasiskaartNatuurlijkSysteemNederlandK/IsHoogNederland[SourceData/Landschap/BasiskaartNatuurlijkSysteemNederlandK/BNSN_rel_AdminDomain]
+		                                                 : Overstroming/NietOverstroombaar
 		, Descr = "Hoge gronden: de pleistocene helft van de Basiskaart Natuurlijk Systeem Nederland (#698); welke hoofdklasse aan welke kant valt staat als kolom IsHoogNederland in de classificatie. De
 					fysische geografie en niet de diepte, omdat de vier lezers bodem- en grondwatervragen stellen: welke ontwikkelpakketten waar mogen landen (via
 					Toepassingsgebied/Hoog_NL en Laag_NL), of pakketgroen als naaldbos of loofbos in de koolstofindicator telt (#699), of doorlatend groen in de waterbergingsindicator infiltreert, en de trede
 					IsHoogNL; de overstromingskant wordt in de zeef apart op de werkelijke diepte getoetst. Waar de basiskaart geen hoofdklasse geeft, vooral grote wateren en de rand langs kust en grens, valt
 					hij terug op NietOverstroombaar.";
-		
-		unit<UInt32> GroteKern := select_with_org_rel(/SourceData/RegioIndelingen/BegrenzingBebouwdGebied/Populatie >= /ModelParameters/Wonen/StedelijkVrijstaandEGVS_MinimumInwonersKern)
-		, Descr = "De bebouwde gebieden met minstens StedelijkVrijstaandEGVS_MinimumInwonersKern inwoners, uit de CBS-vierkanten zoals Populatie ze telt."
-		{
-			attribute<rdc_meter> geometry (poly) := /SourceData/RegioIndelingen/BegrenzingBebouwdGebied/geometry[org_rel];
-		}
-		unit<UInt32> RandBebouwdGebied := geos_split_polygon(GroteKern/geometry)
-		, Descr = "De vlakken van de grote kernen, los van elkaar, met de rand van het stedelijke vrijstaande pakket eromheen; dezelfde opbouw als de buffers rond de bebouwde gebieden in SourceData/RegioIndelingen."
-		{
-			attribute<rdc_meter> Buffer (poly) := geos_buffer_multi_polygon(geometry, float64(/ModelParameters/Wonen/StedelijkVrijstaandEGVS_UrbanContourBuffer / 1[meter]), 4b);
-		}
-		attribute<Bool>   Calc_BebouwdGebiedMetRand   (AdminDomain) := IsDefined(poly2grid(RandBebouwdGebied/Buffer, AdminDomain)), Descr = "De grote kernen met hun rand, vergrid; de buffer bevat het vlak zelf. Het bufferen kost ruim een halve minuut, daarom ontkoppeld.";
-		parameter<String> FileName_BebouwdGebiedMetRand             := '%LocalDataProjDir%/BaseData/Omgeving/BebouwdGebiedMetRand_'+/ModelParameters/BegrenzingBebouwdGebied_jaar+'_'+string(uint32(/ModelParameters/Wonen/StedelijkVrijstaandEGVS_UrbanContourBuffer / 1[meter]))+'m_kern'+string(uint32(/ModelParameters/Wonen/StedelijkVrijstaandEGVS_MinimumInwonersKern))+'_'+/ModelParameters/StudyArea+'_'+/ModelParameters/Advanced/AdminDomain_ref+'.tif'
-		, Descr = "Het pad staat als eigen parameter en niet alleen als StorageName, omdat DecoupledFile_T het pad als gegeven nodig heeft.";
-		parameter<String> Fingerprint_BebouwdGebiedMetRand          :=
-			  'bbg_boundary_year=' + /ModelParameters/BegrenzingBebouwdGebied_jaar
-			+ ';buffer_m='         + string(/ModelParameters/Wonen/StedelijkVrijstaandEGVS_UrbanContourBuffer / 1[meter])
-			+ ';min_inwoners_kern=' + string(/ModelParameters/Wonen/StedelijkVrijstaandEGVS_MinimumInwonersKern)
-			+ ';inwoners=CBS_vierkanten_Y2023'
-			+ ';zone=grote_kernen_met_rand'
-			+ ';quad_segments=4'
-			+ ';admin_grid='       + /ModelParameters/Advanced/AdminDomain_ref
-			+ ';study_area='       + /ModelParameters/StudyArea
-		, Descr = "De invoeren die de tif bepalen: het peiljaar van de begrenzing, de bufferbreedte, de inwonergrens en de jaargang van de inwoners, de afbakening (alleen de grote kernen), het aantal segmenten per kwartcirkel van de buffer, het raster en het studiegebied.";
-		container         Decoupling_BebouwdGebiedMetRand           := /Templates/DecoupledFile_T(FileName_BebouwdGebiedMetRand, Fingerprint_BebouwdGebiedMetRand, 'Write_BebouwdGebiedMetRand');
-		attribute<Bool>   Write_BebouwdGebiedMetRand  (AdminDomain) := Calc_BebouwdGebiedMetRand, StorageName = "=FileName_BebouwdGebiedMetRand", StorageType = "tif", Descr = "Schrijft de kaart eenmalig weg, zonder zijbestand; dat volgt via Make_BebouwdGebiedMetRand.";
-		attribute<Bool>   Make_BebouwdGebiedMetRand   (AdminDomain) := Write_BebouwdGebiedMetRand, ExplicitSuppliers = "Decoupling_BebouwdGebiedMetRand/Write_Fingerprint", Descr = "Maakt het bestand en daarna het zijbestand; vraag dit item en niet Write_BebouwdGebiedMetRand.";
-		attribute<Bool>   Read_BebouwdGebiedMetRand   (AdminDomain) : StorageName = "=FileName_BebouwdGebiedMetRand", StorageType = "tif", StorageReadOnly = "TRUE";
-		attribute<Bool>   BebouwdGebiedMetRand        (AdminDomain) := = Decoupling_BebouwdGebiedMetRand/MayReuse ? 'Read_BebouwdGebiedMetRand' : 'Make_BebouwdGebiedMetRand', Descr = "De stedelijke zone: het bebouwde gebied van de grote kernen met hun rand, ontkoppeld; het toepassingsgebied BebouwdGebiedMetRand leest dit item (#847).";
-		
+
 		container Toepassingsgebied
 		: Descr = "De kaarten waar de kolom Toepassingsgebied van de OP-tabel naar verwijst; een pakket landt alleen waar zijn kaart waar is, en Overal is overal waar."
 		{
 			attribute<bool> Hoog_NL                    (AdminDomain) := Omgeving/HogeGronden;
 			attribute<bool> Laag_NL                    (AdminDomain) := !Hoog_NL;
 			attribute<bool> Overal                     (AdminDomain) := Hoog_NL || Laag_NL;
-			attribute<bool> BebouwdGebiedMetRand       (AdminDomain) := Omgeving/BebouwdGebiedMetRand, Descr = "De stedelijke zone: het bebouwde gebied van de kernen vanaf StedelijkVrijstaandEGVS_MinimumInwonersKern met een rand van ModelParameters/Wonen/StedelijkVrijstaandEGVS_UrbanContourBuffer, voor een pakket dat in en direct om de stad hoort, zoals het stedelijke vrijstaande pakket (#847).";
+			attribute<bool> BebouwdGebiedMetRand       (AdminDomain) := Omgeving/BebouwdGebied/BebouwdGebiedMetRand, Descr = "De stedelijke zone: het bebouwde gebied van de kernen vanaf StedelijkVrijstaandEGVS_MinimumInwonersKern met een rand van ModelParameters/Wonen/StedelijkVrijstaandEGVS_UrbanContourBuffer, voor een pakket dat in en direct om de stad hoort, zoals het stedelijke vrijstaande pakket (#847).";
 			attribute<bool> BuitenBebouwdGebiedMetRand (AdminDomain) := !BebouwdGebiedMetRand, Descr = "Alles buiten de stedelijke zone, ook de bebouwde kom van de kleinere kernen; voor het dorpse vrijstaande pakket, zodat de twee vrijstaande pakketten nergens met elkaar concurreren (#847).";
 		}
-
 
 		container Bebouwingstype_Veen_NbSGenuanceerd
 		: StorageName = "%RSo_DataDir%/Beleid/Overigen/AndersBouwen/Veen_NbSgenuanceerd_20260729.gpkg"
@@ -304,8 +302,7 @@ container BaseData: using = "Classifications;Units;Geography;ModelParameters"
 				attribute<bool>         AangepastBouwen (AdminDomain) := BebouwingstypeK_rel[Per_AdminDomain] == BebouwingstypeK/v/Aangepast_bouwen;
 				attribute<bool>         WonenOpWater    (AdminDomain) := BebouwingstypeK_rel[Per_AdminDomain] == BebouwingstypeK/v/Wonen_op_water, Descr = "Gebieden waar het landschapstype veen alleen drijvend wonen toelaat. Zie #505.";
 
-				attribute<Classifications/Modellering/BouwregimeK> Bouwregime (AdminDomain) := MakeDefined(BebouwingstypeK/Bouwregime_rel[BebouwingstypeK_rel[Per_AdminDomain]], Classifications/Modellering/BouwregimeK/V/Bouwen)
-				, Descr = "Het bouwregime van deze cel volgens de bebouwingstypekaart veen. Buiten het ruimtebeslag van de levering, en op polygonen zonder waarde, valt hij op Bouwen terug; dat is wat de levering met zoals huidig bedoelt. Dit is wat VariantData/<variant>/Bouwregime voor het landschapstype Veen ophaalt.";
+				attribute<Classifications/Modellering/BouwregimeK> Bouwregime (AdminDomain) := MakeDefined(BebouwingstypeK/Bouwregime_rel[BebouwingstypeK_rel[Per_AdminDomain]], Classifications/Modellering/BouwregimeK/V/Bouwen), Descr = "Het bouwregime van deze cel volgens de bebouwingstypekaart veen. Buiten het ruimtebeslag van de levering, en op polygonen zonder waarde, valt hij op Bouwen terug; dat is wat de levering met zoals huidig bedoelt. Dit is wat VariantData/<variant>/Bouwregime voor het landschapstype Veen ophaalt.";
 			}
 		}		
 
@@ -327,47 +324,115 @@ container BaseData: using = "Classifications;Units;Geography;ModelParameters"
 			attribute<bool>      IsGebied        (AdminDomain) := IsDefined(Per_AdminDomain), Descr = "Ligt de allocatiecel in een kansrijk zoekgebied. Dit is wat de trede gebruikt, via Templates/VariantData_T/Trede/src/KansrijkWoningbouw.";
 			parameter<ha>        Areaal                        := sum(IsDefined(Per_AdminDomain) ? AdminDomain/NrHaPerCell : 0[ha]), Descr = "Controlegetal. In de levering 56.705 ha, hier minus wat buiten het studiegebied valt en plus of min de rastering.";
 		}
-		
-		attribute<Bool>   N2K1000mBuffer0             (AdminDomain) := ='potential(float32(SourceData/Omgevingsrecht/EU/Natura2000/Result_AdminDomain), /Geography/Distmatrices_'+AdminDomain_ref_short+'/pot1000m/Flat2) > 0f && !SourceData/Omgevingsrecht/EU/Natura2000/Result_AdminDomain', Descr = "1km buffer rond Natura2000 gebieden";
 
-		parameter<String> FileName_GrootWater1500mBuffer            := '%LocalDataProjDir%/BaseData/Omgeving/GrootWater1500mBuffer_BBG'+/ModelParameters/BBG_Year+'_'+/ModelParameters/StudyArea+'_'+/ModelParameters/Advanced/AdminDomain_ref+'.tif'
-		, Descr = "Het pad staat als eigen parameter en niet alleen als StorageName, omdat DecoupledFile_T het pad als gegeven nodig heeft.";
-		parameter<String> Fingerprint_GrootWater1500mBuffer         :=
-			  'bbg_year='          + /ModelParameters/BBG_Year
-			+ ';buffer_m=1500'
-			+ ';grootwater_flags=' + asList(string(/Classifications/Grondgebruik/CBSKlasse/IsGrootWater), ',')
-			+ ';admin_grid='       + /ModelParameters/Advanced/AdminDomain_ref
-			+ ';study_area='       + /ModelParameters/StudyArea
-		, Descr = "De volledige lijst invoeren die de tif bepaalt, ook de waarden die al in de bestandsnaam zitten. bbg_year kiest de landgebruikskaart waar IsGrootWater uit komt en via de CBSKlasse-alias de
-					klassenlijst; buffer_m staat als vaste waarde, want de potential kiest zijn kernel via het itempad; grootwater_flags is de klassenvlag IsGrootWater per CBS-klasse, want een gewijzigde vlag
-					verandert de uitkomst zonder de bestandsnaam te raken; alloc_grid vangt dat 25m tegenover 100m een ander bestand onder dezelfde naam oplevert.";
-		container         Decoupling_GrootWater1500mBuffer          := /Templates/DecoupledFile_T(FileName_GrootWater1500mBuffer, Fingerprint_GrootWater1500mBuffer, 'Write_GrootWater1500mBuffer');
-		attribute<Bool>   Calc_GrootWater1500mBuffer  (AdminDomain) := ='potential(float32(StartState/Bodemstatistiek/IsGrootWater), /Geography/Distmatrices_'+AdminDomain_ref_short+'/pot1500m/Flat2) > 0f', Descr = "1.5km buffer rond groot water (meren en grote rivieren)";
-		attribute<Bool>   Write_GrootWater1500mBuffer (AdminDomain) := Calc_GrootWater1500mBuffer, StorageName = "=FileName_GrootWater1500mBuffer", StorageType = "tif", Descr = "Schrijft de buffer eenmalig weg, zonder zijbestand; dat volgt via Make_GrootWater1500mBuffer.";
-		attribute<Bool>   Make_GrootWater1500mBuffer  (AdminDomain) := Write_GrootWater1500mBuffer, ExplicitSuppliers = "Decoupling_GrootWater1500mBuffer/Write_Fingerprint"
-		, Descr = "Maakt het bestand en daarna het zijbestand. Vraag dit item en niet Write_GrootWater1500mBuffer, want alleen langs deze weg ontstaat de fingerprint (#837).";
-		attribute<Bool>   Read_GrootWater1500mBuffer  (AdminDomain) : StorageName = "=FileName_GrootWater1500mBuffer", StorageType = "tif", StorageReadOnly = "TRUE";
-		attribute<Bool>   GrootWater1500mBuffer       (AdminDomain) := = Decoupling_GrootWater1500mBuffer/MayReuse ? 'Read_GrootWater1500mBuffer' : 'Make_GrootWater1500mBuffer', Descr = "1.5km buffer rond groot water (meren en grote rivieren), ontkoppeld. Met een geldige fingerprint wordt de tif gelezen; anders wordt er gerekend en geschreven, inclusief het zijbestand. Vraag Decoupling_GrootWater1500mBuffer/Explanation op om te zien waarom een bestand wel of niet hergebruikt wordt.";
+		container GrootWater
+		: Descr = "De buffer van 1,5 km rond groot water, ontkoppeld; de zonneladder leest hem en de buffer rond Natura 2000 sluit hem uit."
+		{
+			parameter<String> FileName_GrootWater1500mBuffer            := '%LocalDataProjDir%/BaseData/Omgeving/GrootWater1500mBuffer_BBG'+/ModelParameters/BBG_Year+'_'+/ModelParameters/StudyArea+'_'+/ModelParameters/Advanced/AdminDomain_ref+'.tif', Descr = "Het pad zonder hash; DecoupledFile_T zet de hash erin en geeft het pad door als StorageFile.";
+			parameter<String> Fingerprint_GrootWater1500mBuffer         :=
+				  'bbg_year='          + /ModelParameters/BBG_Year
+				+ ';buffer_m=1500'
+				+ ';grootwater_flags=' + asList(string(/Classifications/Grondgebruik/CBSKlasse/IsGrootWater), ',')
+				+ ';admin_grid='       + /ModelParameters/Advanced/AdminDomain_ref
+				+ ';study_area='       + /ModelParameters/StudyArea
+			, Descr = "De volledige lijst invoeren die de tif bepaalt, ook de waarden die al in de bestandsnaam zitten. bbg_year kiest de landgebruikskaart waar IsGrootWater uit komt en via de CBSKlasse-alias de
+						klassenlijst; buffer_m staat als vaste waarde, want de potential kiest zijn kernel via het itempad; grootwater_flags is de klassenvlag IsGrootWater per CBS-klasse, want een gewijzigde vlag
+						verandert de uitkomst zonder de bestandsnaam te raken; alloc_grid vangt dat 25m tegenover 100m een ander bestand onder dezelfde naam oplevert.";
+			container         Decoupling_GrootWater1500mBuffer          := /Templates/DecoupledFile_T(FileName_GrootWater1500mBuffer, Fingerprint_GrootWater1500mBuffer, 'Write_GrootWater1500mBuffer');
+			attribute<Bool>   Calc_GrootWater1500mBuffer  (AdminDomain) := ='potential(float32(StartState/Bodemstatistiek/IsGrootWater), /Geography/Distmatrices_'+AdminDomain_ref_short+'/pot1500m/Flat2) > 0f', Descr = "1.5km buffer rond groot water (meren en grote rivieren)";
+			attribute<Bool>   Write_GrootWater1500mBuffer (AdminDomain) := Calc_GrootWater1500mBuffer, StorageName = "=Decoupling_GrootWater1500mBuffer/StorageFile", StorageType = "tif", Descr = "Schrijft de buffer eenmalig weg, zonder zijbestand; dat volgt via Make_GrootWater1500mBuffer.";
+			attribute<Bool>   Make_GrootWater1500mBuffer  (AdminDomain) := Write_GrootWater1500mBuffer, ExplicitSuppliers = "Decoupling_GrootWater1500mBuffer/Write_Fingerprint", Descr = "Maakt het bestand en daarna het zijbestand. Vraag dit item en niet Write_GrootWater1500mBuffer, want alleen langs deze weg ontstaat de fingerprint (#837).";
+			attribute<Bool>   Read_GrootWater1500mBuffer  (AdminDomain) : StorageName = "=Decoupling_GrootWater1500mBuffer/StorageFile", StorageType = "tif", StorageReadOnly = "TRUE";
+			attribute<Bool>   GrootWater1500mBuffer       (AdminDomain) := = Decoupling_GrootWater1500mBuffer/MayReuse ? 'Read_GrootWater1500mBuffer' : 'Make_GrootWater1500mBuffer', Descr = "1.5km buffer rond groot water (meren en grote rivieren), ontkoppeld. Met een geldige fingerprint wordt de tif gelezen; anders wordt er gerekend en geschreven, inclusief het zijbestand. Vraag Decoupling_GrootWater1500mBuffer/Explanation op om te zien waarom een bestand wel of niet hergebruikt wordt.";
+		}
 
-		parameter<String> FileName_N2K1000mBuffer                   := '%LocalDataProjDir%/BaseData/Omgeving/N2K1000mBuffer_N2K20241119_'+/ModelParameters/StudyArea+'.tif'
-		, Descr = "Het pad staat als eigen parameter en niet alleen als StorageName, omdat DecoupledFile_T het pad als gegeven nodig heeft.";
-		parameter<String> Fingerprint_N2K1000mBuffer                :=
-			  'n2k_date=20241119'
-			+ ';buffer_m=1000'
-			+ ';admin_grid='  + /ModelParameters/Advanced/AdminDomain_ref
-			+ ';study_area='  + /ModelParameters/StudyArea
-			+ ';grootwater=[' + Fingerprint_GrootWater1500mBuffer + ']'
-		, Descr = "De volledige lijst invoeren die de tif bepaalt, ook de waarden die al in de bestandsnaam zitten. n2k_date staat als vaste waarde omdat de datum hard in het pad van
-					SourceData/Omgevingsrecht/EU/Natura2000_2024 zit; komt daar een nieuwe levering, pas dan ook deze sleutel aan. buffer_m staat als vaste waarde, want de potential kiest zijn kernel via het
-					itempad. De buffer sluit groot water uit, dus de volledige fingerprint van GrootWater1500mBuffer telt hier genest mee.";
-		container         Decoupling_N2K1000mBuffer                 := /Templates/DecoupledFile_T(FileName_N2K1000mBuffer, Fingerprint_N2K1000mBuffer, 'Write_N2K1000mBuffer');
-		attribute<Bool>   Calc_N2K1000mBuffer         (AdminDomain) := N2K1000mBuffer0 && !GrootWater1500mBuffer, Descr = "1km buffer rond Natura2000 gebieden, exclusief groot water";
-		attribute<Bool>   Write_N2K1000mBuffer        (AdminDomain) := Calc_N2K1000mBuffer, StorageName = "=FileName_N2K1000mBuffer", StorageType = "tif", Descr = "Schrijft de buffer eenmalig weg, zonder zijbestand; dat volgt via Make_N2K1000mBuffer.";
-		attribute<Bool>   Make_N2K1000mBuffer         (AdminDomain) := Write_N2K1000mBuffer, ExplicitSuppliers = "Decoupling_N2K1000mBuffer/Write_Fingerprint"
-		, Descr = "Maakt het bestand en daarna het zijbestand. Vraag dit item en niet Write_N2K1000mBuffer, want alleen langs deze weg ontstaat de fingerprint (#837).";
-		attribute<Bool>   Read_N2K1000mBuffer         (AdminDomain) : StorageName = "=FileName_N2K1000mBuffer", StorageType = "tif", StorageReadOnly = "TRUE";
-		attribute<Bool>   N2K1000mBuffer              (AdminDomain) := = Decoupling_N2K1000mBuffer/MayReuse ? 'Read_N2K1000mBuffer' : 'Make_N2K1000mBuffer', Descr = "1km buffer rond Natura2000 gebieden, exclusief groot water, ontkoppeld. Met een geldige fingerprint wordt de tif gelezen; anders wordt er gerekend en geschreven, inclusief het zijbestand. Vraag Decoupling_N2K1000mBuffer/Explanation op om te zien waarom een bestand wel of niet hergebruikt wordt.";
-		
+		container Natura2000
+		: Descr = "De buffer van 1 km rond Natura 2000-gebied zonder groot water en de afstand tot Natura 2000-gebied, beide ontkoppeld; de zeef en de trede lezen de buffer, de geschiktheid voor verblijfsrecreatie de afstand."
+		{
+			attribute<Bool>   N2K1000mBuffer0      (AdminDomain) := ='potential(float32(SourceData/Omgevingsrecht/EU/Natura2000/Result_AdminDomain), /Geography/Distmatrices_'+AdminDomain_ref_short+'/pot1000m/Flat2) > 0f && !SourceData/Omgevingsrecht/EU/Natura2000/Result_AdminDomain', Descr = "1km buffer rond Natura2000 gebieden";
+
+			parameter<String> FileName_N2K1000mBuffer            := '%LocalDataProjDir%/BaseData/Omgeving/N2K1000mBuffer_N2K20241119_'+/ModelParameters/StudyArea+'.tif', Descr = "Het pad zonder hash; DecoupledFile_T zet de hash erin en geeft het pad door als StorageFile.";
+			parameter<String> Fingerprint_N2K1000mBuffer         :=
+				  'n2k_date=20241119'
+				+ ';buffer_m=1000'
+				+ ';admin_grid='  + /ModelParameters/Advanced/AdminDomain_ref
+				+ ';study_area='  + /ModelParameters/StudyArea
+				+ ';grootwater=[' + GrootWater/Fingerprint_GrootWater1500mBuffer + ']'
+			, Descr = "De volledige lijst invoeren die de tif bepaalt, ook de waarden die al in de bestandsnaam zitten. n2k_date staat als vaste waarde omdat de datum hard in het pad van
+						SourceData/Omgevingsrecht/EU/Natura2000_2024 zit; komt daar een nieuwe levering, pas dan ook deze sleutel aan. buffer_m staat als vaste waarde, want de potential kiest zijn kernel via het
+						itempad. De buffer sluit groot water uit, dus de volledige fingerprint van GrootWater1500mBuffer telt hier genest mee.";
+			container         Decoupling_N2K1000mBuffer          := /Templates/DecoupledFile_T(FileName_N2K1000mBuffer, Fingerprint_N2K1000mBuffer, 'Write_N2K1000mBuffer');
+			attribute<Bool>   Calc_N2K1000mBuffer  (AdminDomain) := N2K1000mBuffer0 && !GrootWater/GrootWater1500mBuffer, Descr = "1km buffer rond Natura2000 gebieden, exclusief groot water";
+			attribute<Bool>   Write_N2K1000mBuffer (AdminDomain) := Calc_N2K1000mBuffer, StorageName = "=Decoupling_N2K1000mBuffer/StorageFile", StorageType = "tif", Descr = "Schrijft de buffer eenmalig weg, zonder zijbestand; dat volgt via Make_N2K1000mBuffer.";
+			attribute<Bool>   Make_N2K1000mBuffer  (AdminDomain) := Write_N2K1000mBuffer, ExplicitSuppliers = "Decoupling_N2K1000mBuffer/Write_Fingerprint", Descr = "Maakt het bestand en daarna het zijbestand. Vraag dit item en niet Write_N2K1000mBuffer, want alleen langs deze weg ontstaat de fingerprint (#837).";
+			attribute<Bool>   Read_N2K1000mBuffer  (AdminDomain) : StorageName = "=Decoupling_N2K1000mBuffer/StorageFile", StorageType = "tif", StorageReadOnly = "TRUE";
+			attribute<Bool>   N2K1000mBuffer       (AdminDomain) := = Decoupling_N2K1000mBuffer/MayReuse ? 'Read_N2K1000mBuffer' : 'Make_N2K1000mBuffer', Descr = "1km buffer rond Natura2000 gebieden, exclusief groot water, ontkoppeld. Met een geldige fingerprint wordt de tif gelezen; anders wordt er gerekend en geschreven, inclusief het zijbestand. Vraag Decoupling_N2K1000mBuffer/Explanation op om te zien waarom een bestand wel of niet hergebruikt wordt.";
+
+			unit<uint32> ZonderGrootWater := select_with_org_rel(!/SourceData/Omgevingsrecht/EU/Natura2000/IsGrootWater), Descr = "De Natura 2000-gebieden zonder de grote wateren: de gebieden waar de afstand naartoe gemeten wordt."
+			{
+				attribute<rdc_meter> geometry (poly) := /SourceData/Omgevingsrecht/EU/Natura2000/geometry[org_rel];
+			}
+			unit<uint32> Vlak := dms_split_union_polygon(ZonderGrootWater/geometry), Descr = "De gebieden samengevoegd tot vlakken zonder overlap, want een deel van de gebieden heeft in de levering meer dan een rij."
+			{
+				attribute<rdc_meter> Buitenrand (poly) := outer_multi_polygon(geometry);
+			}
+			attribute<Vlak>   Vlak_rel      (AdminDomain) := poly2grid(Vlak/geometry, AdminDomain);
+			unit<uint32>      Rand                        := arc2segm(Vlak/Buitenrand), Descr = "De buitenranden van de vlakken als losse lijnstukken.";
+			unit<uint32>      RandPunt                    := dyna_point(Rand/point, Rand/nextpoint, value(AdminDomain/gridsize, meter_f64)), Descr = "Punten op de buitenranden, een per celbreedte, als begin van de afstandsberekening."
+			{
+				attribute<AdminDomain> AdminDomain_rel := point[AdminDomain];
+			}
+
+			parameter<String> FileName_Afstand            := '%LocalDataProjDir%/BaseData/Omgeving/AfstandN2K_N2K20241119_'+/ModelParameters/StudyArea+'_'+/ModelParameters/Advanced/AdminDomain_ref+'.tif', Descr = "Het pad zonder hash; DecoupledFile_T zet de hash erin en geeft het pad door als StorageFile.";
+			parameter<String> Fingerprint_Afstand         :=
+				  'n2k_date=20241119'
+				+ ';grootwater_rijen=' + asList(string(/SourceData/Omgevingsrecht/EU/Natura2000/IsGrootWater), ',')
+				+ ';admin_grid='  + /ModelParameters/Advanced/AdminDomain_ref
+				+ ';study_area='  + /ModelParameters/StudyArea
+			, Descr = "De volledige lijst invoeren die de tif bepaalt. n2k_date staat als vaste waarde omdat de datum hard in het pad van SourceData/Omgevingsrecht/EU/Natura2000_2024 zit; grootwater_rijen is IsGrootWater per rij, want een andere uitsluiting verandert de afstand zonder de bestandsnaam te raken.";
+			container         Decoupling_Afstand          := /Templates/DecoupledFile_T(FileName_Afstand, Fingerprint_Afstand, 'Write_Afstand');
+			attribute<meter>  Afstand_m     (AdminDomain) := GridDist(const(AdminDomain/gridsize, AdminDomain, meter), RandPunt/AdminDomain_rel, const(0, RandPunt, meter)), Descr = "De afstand over het raster tot het dichtstbijzijnde punt op een buitenrand, in meters.";
+			attribute<km>     Calc_Afstand  (AdminDomain) := IsDefined(Vlak_rel) ? 0[km] : convert(Afstand_m, km), Descr = "De afstand tot het dichtstbijzijnde Natura 2000-gebied zonder groot water in km, 0 binnen een gebied.";
+			attribute<km>     Write_Afstand (AdminDomain) := Calc_Afstand, StorageName = "=Decoupling_Afstand/StorageFile", StorageType = "tif", Descr = "Schrijft de afstand eenmalig weg, zonder zijbestand; dat volgt via Make_Afstand.";
+			attribute<km>     Make_Afstand  (AdminDomain) := Write_Afstand, ExplicitSuppliers = "Decoupling_Afstand/Write_Fingerprint", Descr = "Maakt het bestand en daarna het zijbestand. Vraag dit item en niet Write_Afstand, want alleen langs deze weg ontstaat de fingerprint (#837).";
+			attribute<km>     Read_Afstand  (AdminDomain) : StorageName = "=Decoupling_Afstand/StorageFile", StorageType = "tif", StorageReadOnly = "TRUE";
+			attribute<km>     Afstand       (AdminDomain) := = Decoupling_Afstand/MayReuse ? 'Read_Afstand' : 'Make_Afstand', Descr = "De afstand tot het dichtstbijzijnde Natura 2000-gebied zonder groot water in km, ontkoppeld. Met een geldige fingerprint wordt de tif gelezen; anders wordt er gerekend en geschreven, inclusief het zijbestand.";
+		}
+
+		container Netcongestie
+		: Descr = "Per cel het jaar waarin de afnamecongestie volgens de capaciteitskaart is opgelost, overgenomen van de dichtstbijzijnde postcode op een raster van 250 meter. Een voedingsgebied is veel groter dan een postcode, dus ook een nieuwe wijk buiten de bestaande postcodes krijgt zo het goede gebied. Het uitstel van de woningbouw in Templates/Claims leest deze kaart (#448)."
+		{
+			unit<uint32> PC6 := select_with_org_rel(IsDefined(/SourceData/Energie/netcongestie_capaciteitskaart_pc6/geometry) && int8(/SourceData/Energie/netcongestie_capaciteitskaart_pc6/afname_k) >= 0c)
+			, Descr = "De postcodes met een ligging in de BAG en een kleur voor afname; zonder kleur (geen beschikbare informatie) neemt een cel de dichtstbijzijnde postcode met kleur."
+			{
+				attribute<rdc_meter> geometry    := /SourceData/Energie/netcongestie_capaciteitskaart_pc6/geometry[org_rel];
+				attribute<UInt16>    Jaar        := /SourceData/Energie/netcongestie_capaciteitskaart_pc6/HeeftWachtrij[org_rel] ? MakeDefined(/SourceData/Energie/netcongestie_capaciteitskaart_pc6/JaarOpgelost_Afname[org_rel], 1w) : 0w, Descr = "0 als er geen wachtrij is voor afname, anders het jaar waarin de congestie is opgelost, en 1 voor een wachtrij zonder jaartal.";
+				attribute<Locatie>   Locatie_rel := rlookup(geometry, Locatie/values);
+			}
+			unit<uint32> Locatie := unique(PC6/geometry)
+			, Descr = "De zwaartepunten van de postcodes, elk een keer: een postcode die in twee voedingsgebieden ligt staat twee keer in de levering, en de opzoeking hieronder eist unieke punten."
+			{
+				attribute<rdc_meter> geometry := values;
+				attribute<UInt16>    Jaar     := max(PC6/Jaar, PC6/Locatie_rel), Descr = "Bij meer postcoderegels op een punt het hoogste: een wachtrij gaat voor geen wachtrij, en een later jaartal voor een eerder.";
+			}
+			attribute<Locatie> Locatie_rel_250m (rdc_250m) := connect(Locatie/geometry, rdc_250m/point);
+			attribute<UInt16>  Calc_Jaar     (AdminDomain) := Locatie/Jaar[Locatie_rel_250m[AdminDomain/rdc_250m_rel]];
+			parameter<String>  FileName_Jaar               := '%LocalDataProjDir%/BaseData/Omgeving/Netcongestie_Capaciteitskaart'+/ModelParameters/Capaciteitskaart_filedate+'_'+/ModelParameters/StudyArea+'_'+/ModelParameters/Advanced/AdminDomain_ref+'.tif', Descr = "Het pad zonder hash; DecoupledFile_T zet de hash erin en geeft het pad door als StorageFile.";
+			parameter<String>  Fingerprint_Jaar            :=
+				  'capaciteitskaart_date=' + /ModelParameters/Capaciteitskaart_filedate
+				+ ';bag_date='             + /ModelParameters/BAG_file_date
+				+ ';pc6_year=2026'
+				+ ';nearest_grid=250m'
+				+ ';rule=448'
+				+ ';admin_grid='           + /ModelParameters/Advanced/AdminDomain_ref
+				+ ';study_area='           + /ModelParameters/StudyArea
+			, Descr = "De invoeren die de tif bepalen: de download van de capaciteitskaart, de BAG-levering en het BAG-jaar waaruit de ligging van de postcodes komt (dat jaar staat vast in SourceData/Energie), het raster van de opzoeking, de versie van de regel, het raster en het studiegebied.";
+			container          Decoupling_Jaar             := /Templates/DecoupledFile_T(FileName_Jaar, Fingerprint_Jaar, 'Write_Jaar');
+			attribute<UInt16>  Write_Jaar    (AdminDomain) := Calc_Jaar, StorageName = "=Decoupling_Jaar/StorageFile", StorageType = "tif", Descr = "Schrijft de kaart eenmalig weg, zonder zijbestand; dat volgt via Make_Jaar.";
+			attribute<UInt16>  Make_Jaar     (AdminDomain) := Write_Jaar, ExplicitSuppliers = "Decoupling_Jaar/Write_Fingerprint", Descr = "Maakt het bestand en daarna het zijbestand; vraag dit item en niet Write_Jaar.";
+			attribute<UInt16>  Read_Jaar     (AdminDomain) : StorageName = "=Decoupling_Jaar/StorageFile", StorageType = "tif", StorageReadOnly = "TRUE";
+			attribute<UInt16>  JaarOpgelost  (AdminDomain) := = Decoupling_Jaar/MayReuse ? 'Read_Jaar' : 'Make_Jaar', Descr = "0 als er geen wachtrij is voor afname, anders het jaar waarin de congestie is opgelost, en 1 voor een wachtrij zonder jaartal; ontkoppeld.";
+		}
 	}
 	
 	#include<Suitabilities.dms>
@@ -377,5 +442,98 @@ container BaseData: using = "Classifications;Units;Geography;ModelParameters"
 		#include<Afleiding_Winkelcentra.dms>
 	}
 	
+	container ZachtePlancapaciteit
+	: Descr = "De begrenzing van de trede 'binnen zachte plancapaciteit' per zoekgebied en zichtjaar (#930). Een zoekgebied is een zacht woningbouwplan of een symbool van de Woningbouwkaart
+				(SourceData/Plancapaciteit/Zoekgebied). In een zichtjaar telt van een zoekgebied zoveel cellen mee als de woningen die het plan tot en met dat zichtjaar fasert nodig hebben, eerst de cellen het
+				dichtst bij het bestaand bebouwd gebied van de eigen gemeente. Zo telt een plan dat later begint pas mee vanaf zijn eerste periode, en bepaalt de omvang van het zoekgebied niet meer hoeveel er in een zichtjaar komt.
+				De overige cellen tellen in dat zichtjaar ook niet mee in de stimuli voor wonen en krijgen de trede die ze zonder plan en zonder stimulus zouden hebben, zodat een zoekgebied met een stimulus, zoals een NOVEX-locatie, niet sneller vol raakt dan het plan fasert. De zeef verandert niet."
+	{
+		unit<UInt32>  Rapport  := /SourceData/Plancapaciteit/Zoekgebied/Rapport;
+		unit<UInt32>  Fasering := /SourceData/Plancapaciteit/Zoekgebied/Fasering;
+
+		parameter<Float64> WoningenPerCelBijReferentie := float64(convert(value(float32(sqr(AdminDomain/gridsize)), meter2), ha) * ModelParameters/Wonen/ZachtePlancapaciteit/Referentiedichtheid / 1[Woning]), Descr = "De woningen op een cel van AdminDomain bij de referentiedichtheid.";
+
+		unit<UInt32> Kaart := range(uint32, 0, max(Rapport/Kaart_nr)), Descr = "De nummers op Zoekgebied_id.tif, met Kaart_nr gelijk aan id plus een. De capaciteit van een nummer is de som over de zoekgebieden met dat Kaart_nr."
+		{
+			attribute<Float64> Totaal          := sum(/BaseData/ZachtePlancapaciteit/Totaal, /BaseData/ZachtePlancapaciteit/Kaart_rel);
+			attribute<Float64> OppervlakHa     := sum(MakeDefined(Rapport/OppervlakHa, 0d), /BaseData/ZachtePlancapaciteit/Kaart_rel);
+			attribute<Float64> WoningenPerCel  := OppervlakHa > 0d ? max_elem(Totaal / OppervlakHa * float64(convert(value(float32(sqr(AdminDomain/gridsize)), meter2), ha) / 1[ha]), WoningenPerCelBijReferentie) : WoningenPerCelBijReferentie
+			, Descr = "De dichtheid van het plan, maar niet lager dan de referentiedichtheid, zodat een plan met een groot zoekgebied en weinig woningen niet zijn hele zoekgebied laat meetellen.";
+			attribute<UInt32>  NrCellen        := pcount_uint32(/BaseData/ZachtePlancapaciteit/Cel/Kaart_rel), Descr = "De cellen van het zoekgebied op de kaart, binnen het studiegebied.";
+			attribute<SourceData/RegioIndelingen/Gemeente> Gemeente_rel := modus(SourceData/RegioIndelingen/Gemeente/Per_AdminDomain[/BaseData/ZachtePlancapaciteit/Cel/org_rel], /BaseData/ZachtePlancapaciteit/Cel/Kaart_rel), Descr = "De gemeente waarin de meeste cellen van het zoekgebied liggen.";
+			attribute<Float64> Rij             := mean(/BaseData/ZachtePlancapaciteit/Cel/Rij, /BaseData/ZachtePlancapaciteit/Cel/Kaart_rel);
+			attribute<Float64> Kolom           := mean(/BaseData/ZachtePlancapaciteit/Cel/Kolom, /BaseData/ZachtePlancapaciteit/Cel/Kaart_rel);
+		}
+
+		attribute<Kaart>    Kaart_rel    (Rapport)  := (Rapport/Kaart_nr - 1)[Kaart];
+		attribute<Float64>  Woningen     (Fasering) := MakeDefined(/SourceData/Plancapaciteit/Zoekgebied/Woningen, 0d);
+		attribute<Float64>  Onbekend     (Rapport)  := MakeDefined(Rapport/FaseringOnbekend, 0d);
+		attribute<Float64>  Bekend       (Rapport)  := sum(Woningen, Fasering/second_rel), Descr = "De opleveringen met een periode.";
+		attribute<Float64>  Totaal       (Rapport)  := Bekend + Onbekend, Descr = "De capaciteit: de opleveringen met en zonder periode. Niet Bruto, want bij een paar zoekgebieden is de fasering samen groter.";
+		attribute<UInt32>   LaatsteEind  (Rapport)  := max(Woningen > 0d ? /SourceData/Plancapaciteit/Zoekgebied/Periode/EindJaar[Fasering/first_rel] : (0/0)[uint32], Fasering/second_rel), Descr = "Het laatste jaar van de laatste periode met opleveringen; leeg voor een plan zonder fasering.";
+
+		unit<UInt32> Gemeente := unique(Rapport/Gemeentenaam)
+		{
+			attribute<Float64> Bekend := sum(/BaseData/ZachtePlancapaciteit/Bekend, /BaseData/ZachtePlancapaciteit/Gemeente_rel);
+		}
+		attribute<Gemeente> Gemeente_rel (Rapport) := rlookup(Rapport/Gemeentenaam, Gemeente/Values);
+
+		unit<UInt32> BebouwdDoorsnede := geos_overlay_polygon(SourceData/RegioIndelingen/BegrenzingBebouwdGebied/geometry, SourceData/RegioIndelingen/Gemeente/geometry), Descr = "Het bestaand bebouwd gebied, gesneden op de gemeentegrenzen, zodat een kern die aan die van een buurgemeente vastzit per gemeente telt.";
+		unit<UInt32> BebouwdDeel := dms_split_union_polygon(BebouwdDoorsnede/geometry, BebouwdDoorsnede/second_rel), Descr = "De doorsneden in losse vlakken per gemeente, zodat een snipper over de gemeentegrens niet met het oppervlak van de hele kern meetelt."
+		{
+			attribute<SourceData/RegioIndelingen/Gemeente> Gemeente_rel := part_rel;
+			attribute<ha>                                  Oppervlak    := convert(value(float32(area(geometry, float64)), meter2), ha);
+			attribute<Bool>                                IsKern       := Oppervlak >= min_elem(ModelParameters/Wonen/ZachtePlancapaciteit/MinOppervlakKern, max(Oppervlak, Gemeente_rel)[Gemeente_rel]), Descr = "Telt dit vlak als kern waar een zoekgebied vanaf groeit? Ja vanaf MinOppervlakKern, en in een gemeente zonder zo'n vlak het grootste.";
+		}
+		unit<UInt32> Kern := select_with_org_rel(BebouwdDeel/IsKern)
+		{
+			attribute<rdc_meter>                           geometry (poly) := BebouwdDeel/geometry[org_rel];
+			attribute<SourceData/RegioIndelingen/Gemeente> Gemeente_rel    := BebouwdDeel/Gemeente_rel[org_rel];
+		}
+
+		unit<UInt64> Cel := select_with_org_rel(/SourceData/Plancapaciteit/Zoekgebied/Kaart_nr > 0 && AdminDomain/IsCompactedDomain)
+		, Descr = "De cellen in een zoekgebied, binnen het studiegebied, op volgorde gezet per zoekgebied."
+		{
+			attribute<Kaart>   Kaart_rel      := (/SourceData/Plancapaciteit/Zoekgebied/Kaart_nr[org_rel] - 1)[Kaart];
+			attribute<Float64> Rij            := float64(PointRow(org_rel));
+			attribute<Float64> Kolom          := float64(PointCol(org_rel));
+			attribute<Float64> AfstandBebouwd := MakeDefined(
+													dist_info_eq(Kern/geometry, uint32(Kern/Gemeente_rel), AdminDomain/point[org_rel], uint32(Kaart/Gemeente_rel[Kaart_rel]))
+													, float64(/BaseData/Omgeving/BebouwdGebied/AfstandTotUrbanContour/Afstand[AdminDomain/rdc_100m_rel[org_rel]] / 1[meter])
+												)
+			, Descr = "De afstand in meter tot de dichtstbijzijnde kern van de gemeente van het zoekgebied (Kern), vanaf het midden van de cel, zodat een zoekgebied vanaf de eigen kern
+						groeit en niet vanaf de kern van een buurgemeente. Zonder bebouwd gebied in de gemeente de afstand tot elk bebouwd gebied.";
+			attribute<Float64> AfstandMidden  := sqrt(sqr(Rij - Kaart/Rij[Kaart_rel]) + sqr(Kolom - Kaart/Kolom[Kaart_rel])), Descr = "De afstand tot het midden van het zoekgebied in cellen, voor de volgorde binnen een afstand tot het bebouwd gebied, zodat het deel dat meetelt aaneengesloten blijft.";
+			attribute<Float64> Volgorde       := float64(Kaart_rel) * 10000000000d + float64(round(AfstandBebouwd)) * 10000d + AfstandMidden, Descr = "Eerst het zoekgebied, dan de afstand tot het bebouwd gebied op de meter, dan de afstand tot het midden; elke term is kleiner dan de stap van de term ervoor.";
+			attribute<UInt32>  Positie        := uint32(invert(index(Volgorde)));
+			attribute<UInt32>  Rang           := Positie - min(Positie, Kaart_rel)[Kaart_rel], Descr = "De plek van de cel binnen zijn zoekgebied, vanaf 0.";
+		}
+		attribute<Cel> Cel_rel (AdminDomain) := invert(Cel/org_rel), Descr = "De cel van een zoekgebied op AdminDomain, leeg buiten een zoekgebied en buiten het studiegebied.";
+
+		Template Actief_T
+		: Descr = "Welke cellen van de zoekgebieden in een zichtjaar meetellen. Een periode telt als zijn laatste jaar uiterlijk het zichtjaar is. De opleveringen zonder periode komen na de laatste periode
+					met opleveringen van het plan; een plan zonder fasering volgt het aandeel van de gemeente: wat de zoekgebieden van de gemeente tot en met het zichtjaar faseren, gedeeld door alles wat ze met
+					een periode faseren, en zonder gefaseerde zoekgebieden het landelijke aandeel. Een zoekgebied zonder capaciteit telt helemaal mee, zoals voor #930."
+		{
+			parameter<UInt32> Jaar;
+			//
+
+			attribute<Bool>    Telt               (/SourceData/Plancapaciteit/Zoekgebied/Periode) := /SourceData/Plancapaciteit/Zoekgebied/Periode/EindJaar <= Jaar;
+			attribute<Float64> Gefaseerd          (/BaseData/ZachtePlancapaciteit/Rapport)  := sum(/BaseData/ZachtePlancapaciteit/Woningen * float64(Telt[/BaseData/ZachtePlancapaciteit/Fasering/first_rel]), /BaseData/ZachtePlancapaciteit/Fasering/second_rel);
+			parameter<Float64> AandeelLandelijk                                              := sum(Gefaseerd) / sum(/BaseData/ZachtePlancapaciteit/Bekend);
+			attribute<Float64> AandeelGemeente    (/BaseData/ZachtePlancapaciteit/Gemeente) := /BaseData/ZachtePlancapaciteit/Gemeente/Bekend > 0d ? sum(Gefaseerd, /BaseData/ZachtePlancapaciteit/Gemeente_rel) / /BaseData/ZachtePlancapaciteit/Gemeente/Bekend : AandeelLandelijk;
+			attribute<Float64> AandeelOnbekend    (/BaseData/ZachtePlancapaciteit/Rapport)  := IsDefined(/BaseData/ZachtePlancapaciteit/LaatsteEind)
+																								? float64(Jaar > /BaseData/ZachtePlancapaciteit/LaatsteEind)
+																								: AandeelGemeente[/BaseData/ZachtePlancapaciteit/Gemeente_rel];
+			attribute<Float64> TotEnMet           (/BaseData/ZachtePlancapaciteit/Rapport)  := Gefaseerd + /BaseData/ZachtePlancapaciteit/Onbekend * AandeelOnbekend, Descr = "De opleveringen tot en met het zichtjaar.";
+			attribute<Float64> TotEnMetKaart      (/BaseData/ZachtePlancapaciteit/Kaart)    := sum(TotEnMet, /BaseData/ZachtePlancapaciteit/Kaart_rel);
+			attribute<UInt32>  NrActief           (/BaseData/ZachtePlancapaciteit/Kaart)    := /BaseData/ZachtePlancapaciteit/Kaart/Totaal > 0d
+																								? min_elem(uint32(roundUp(TotEnMetKaart / /BaseData/ZachtePlancapaciteit/Kaart/WoningenPerCel)), /BaseData/ZachtePlancapaciteit/Kaart/NrCellen)
+																								: /BaseData/ZachtePlancapaciteit/Kaart/NrCellen;
+			attribute<Bool>    IsActief           (/BaseData/ZachtePlancapaciteit/Cel)      := /BaseData/ZachtePlancapaciteit/Cel/Rang < NrActief[/BaseData/ZachtePlancapaciteit/Cel/Kaart_rel];
+			attribute<Bool>    Per_AdminDomain    (AdminDomain)                             := IsNull(/BaseData/ZachtePlancapaciteit/Cel_rel) || IsActief[/BaseData/ZachtePlancapaciteit/Cel_rel], Descr = "Waar in dit zichtjaar op het deel van een zoekgebied dat meetelt, en op elke cel buiten een zoekgebied.";
+		}
+	}
+
 	#include<Zonneladder.dms>
 }

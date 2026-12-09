@@ -12,7 +12,7 @@
     .\run-item.ps1 -Item "/Indicatoren/WLO_hoog_BAU/Zichtjaren/Y2030/Stand/Aantal_Woningen_Totaal"
 
 .EXAMPLE
-    .\run-item.ps1 -Item "/CommitChecks/MaakBaseData1" -Version "20.16.0.m" -ShowLog
+    .\run-item.ps1 -Item "/CommitChecks/MakeBaseData1" -Version "20.16.0.m" -ShowLog
 #>
 [CmdletBinding()]
 param(
@@ -25,7 +25,7 @@ param(
     # De vaste versie voor dit project. Zet hem alleen om als je bewust op een andere
     # engine wilt toetsen; "laatst" pakt de hoogste geinstalleerde .m-build en dat
     # verschuift zodra iemand een nieuwe installeert.
-    [string]$Version = "20.23.1.m",
+    [string]$Version = "20.31.0.m",
 
     [string]$LogDir = "$env:TEMP\rsopen-check",
 

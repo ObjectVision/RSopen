@@ -27,22 +27,24 @@
 #>
 [CmdletBinding()]
 param(
-    [string] $Bron      = 'C:\LocalData\RSopen_NL2120_productie\Indicatoren',
-    # Standaard naar de gedeelde projectmap, zodat de levering meteen bij het team staat.
-    # Let op twee dingen bij het bijwerken van dit pad. De projectmap staat sinds begin
-    # september op E: en niet meer onder de gebruikersmap op C:; het oude pad bestond niet
-    # meer, en omdat het script zijn doelmap met -Force aanmaakt zou een levering daar stil
-    # buiten de cloudmap zijn beland. En de gecureerde levering hoort in Oplevering, naast
-    # de ruwe mappen Allocatie, Indicatoren en VariantData van de betreffende run.
-    [string] $Doel      = 'E:\Objectvision\Object Vision - General\LocalData\RSOpen_NL2120\Productierun_20260903\Oplevering',
+    # Standaard de indicatoren in C:\LocalData\<naam van de werkkopie>, de map waarin RunIndicatoren.ps1
+    # uit dezelfde werkkopie schrijft.
+    [string] $Bron      = (Join-Path (Join-Path 'C:\LocalData' (Split-Path (Split-Path $PSScriptRoot -Parent) -Leaf)) 'Indicatoren'),
+    # De opleveringsmap, zonder standaard omdat elke levering een eigen map krijgt. Hij hoort in de
+    # gedeelde projectmap, zodat de levering meteen bij het team staat, in Oplevering naast de ruwe
+    # mappen Allocatie, Indicatoren en VariantData van de run, bijvoorbeeld
+    # E:\Objectvision\Object Vision - General\LocalData\RSOpen_NL2120\Productierun_20260910\Oplevering.
+    # Het script maakt de doelmap met -Force aan, dus een verkeerd pad levert stil buiten de cloudmap.
+    [Parameter(Mandatory)]
+    [string] $Doel,
     [string] $Zichtjaar = 'Y2120',
     # Het issue waaronder deze oplevering valt. Verandert per levering, dus een parameter en geen
     # regel tekst onderin het script.
     [string] $Issue     = '632',
-    # De werkkopie die de cijfers heeft gemaakt, en niet de werkkopie waarin dit script staat.
-    # Run2120.ps1 draait op RSopen_NL2120_productie terwijl dit script ergens anders kan liggen;
-    # die twee kunnen los van elkaar uit de pas lopen. Branch, commit en tag komen hier vandaan.
-    [string] $Werkkopie = 'C:\ProjDir\RSopen_NL2120_productie',
+    # De werkkopie die de cijfers heeft gemaakt; branch, commit en tag in de LEESMIJ komen hier vandaan.
+    # Standaard de werkkopie waarin dit script staat, net als bij RunAllocatie.ps1 en RunIndicatoren.ps1.
+    # Geef hem mee als de run in een andere werkkopie draaide dan waar dit script staat.
+    [string] $Werkkopie = (Split-Path $PSScriptRoot -Parent),
     # Vervangt de uit git afgeleide herkomstregels door eigen tekst. Nodig zodra de varianten niet
     # allemaal op dezelfde commit zijn doorgerekend.
     [string[]] $Herkomst = @(),
@@ -69,6 +71,7 @@ $varianten = [ordered]@{
     'WLO_hoog_BAU2'           = 'BAU2'
     'WLO_hoog_NbSGenuanceerd' = 'NbSGenuanceerd'
     'WLO_hoog_NbSGenuanceerder' = 'NbSGenuanceerder'
+    'WLO_hoog_WBS'            = 'WBS'
 }
 if (-not $Verwacht) { $Verwacht = @($varianten.Values) }
 
@@ -95,7 +98,7 @@ $Beschrijving = [ordered]@{
     'VerdwenenVruchtbareLandbouw'                                                                    = @('0 of 1', '', 'Idem, beperkt tot de gronden die als vruchtbaar zijn aangemerkt')
     'WaterbergingVeen'                                                                               = @('0 of 1', '', 'Cellen die zijn ingericht als seizoensbergingsgebied in het veen')
     'WaterbergingVeenOpVruchtbareLandbouwgronden'                                                    = @('0 of 1', '', 'Diezelfde bergingsgebieden op vruchtbaar landbouwland')
-    'Dichtheid_Wonen'                                                                                = @('woningen per ha', '', 'Woningdichtheid van de bestaande en de nieuwe voorraad samen')
+    'Dichtheid_Wonen'                                                                                = @('woningen per ha', '', 'Dezelfde kaart als Dichtheid_NieuwWonen_WonHa: woningdichtheid op de cellen waar sinds het basisjaar is bijgebouwd')
     'Dichtheid_NieuwWonen_WonHa'                                                                     = @('woningen per ha', '', 'Woningdichtheid van alleen wat er sinds het basisjaar is bijgebouwd')
     'Dichtheid_NieuwWerken_JobHa'                                                                    = @('banen per ha', '', 'Banendichtheid van alleen de werklocaties die sinds het basisjaar zijn bijgekomen')
     'Dichtheid_Werken_Banen_m2'                                                                      = @('banen per m2', '', 'Banen per vierkante meter werklocatie')
@@ -154,9 +157,17 @@ $Beschrijving = [ordered]@{
     'NPV_Landbouw'                                                                                   = @('euro', '', 'Contante waarde van datzelfde landbouwsaldo per cel, met de omschakelkosten van de landbouwtransitie erin; negatief waar die kosten het saldo overtreffen')
     'SOMERS_CO2_Emissies_kg_Minimum_Cumulatief_sindsStartyear'                                       = @('kg CO2', '', 'Dezelfde oxidatie, ondergrens van de bandbreedte')
     'SOMERS_CO2_Emissies_kg_Maximum_Cumulatief_sindsStartyear'                                       = @('kg CO2', '', 'Dezelfde oxidatie, bovengrens van de bandbreedte')
-    'Piekbuiberging_Gedekt_m3_per500m'                                                               = @('m3', '', 'Hoeveel regenwater van een piekbui in dit blok van 500 meter wordt geborgen')
-    'Piekbuiberging_Ongedekt_m3_per500m'                                                             = @('m3', '', 'Hoeveel er in datzelfde blok blijft liggen')
-    'Piekbuiberging_Dekkingsgraad_per500m'                                                           = @('aandeel 0 tot 1', '', 'Het geborgen deel van de opgave in dit blok')
+    'Piekbuiberging_Diepteverlaging'                                                                 = @('cm', '', 'Hoeveel de maatregelen de maximale waterdiepte op het natte deel van de cel verlagen, bij de bui van 155 mm in 2 uur; de diepte maal de dekkingsgraad van het blok en geen hydraulisch berekende verlaging')
+    'Piekbuiberging_Diepteverlaging_70mm_1h'                                                         = @('cm', '', 'Dezelfde verlaging bij de bui van 70 mm in 1 uur')
+    'Piekbuiberging_BovenDrempel_Zonder_Woningen'                                                    = @('woningen', '', 'Woningen op de begane grond waar het water bij de bui van 155 mm in 2 uur boven het vloerpeil komt, zonder maatregelen; alleen het natte deel van de cel telt, dus een verwachting per cel')
+    'Piekbuiberging_BovenDrempel_Met_Woningen'                                                       = @('woningen', '', 'Hetzelfde met de maatregelen van het zichtjaar')
+    'Piekbuiberging_BovenDrempel_Zonder_Bedrijven'                                                   = @('m2', '', 'Bedrijfsvloer op de begane grond waar het water bij de bui van 155 mm in 2 uur boven het vloerpeil komt, zonder maatregelen')
+    'Piekbuiberging_BovenDrempel_Met_Bedrijven'                                                      = @('m2', '', 'Hetzelfde met de maatregelen van het zichtjaar')
+    'Piekbuiberging_BovenDrempel_Zonder_70mm_1h_Woningen'                                            = @('woningen', '', 'Woningen boven het vloerpeil bij de bui van 70 mm in 1 uur, zonder maatregelen')
+    'Piekbuiberging_BovenDrempel_Met_70mm_1h_Woningen'                                               = @('woningen', '', 'Hetzelfde met de maatregelen')
+    'Piekbuiberging_BovenDrempel_Zonder_70mm_1h_Bedrijven'                                           = @('m2', '', 'Bedrijfsvloer boven het vloerpeil bij de bui van 70 mm in 1 uur, zonder maatregelen')
+    'Piekbuiberging_BovenDrempel_Met_70mm_1h_Bedrijven'                                              = @('m2', '', 'Hetzelfde met de maatregelen')
+    'Regenwaterhergebruik_KostendekkendePrijs'                                                       = @('tabel, euro per m3', '', 'Bij welke drinkwaterprijs een regentank zich binnen een termijn terugverdient, per provincie en landelijk')
     'Regenwaterhergebruik_Drinkwatervraag'                                                           = @('m3 per jaar', '', 'Drinkwatervraag van de woningen in de cel (#507)')
     'Regenwaterhergebruik_VasteTank_Besparing'                                                       = @('m3 per jaar', '', 'Drinkwater dat een regenwatertank van vaste grootte per woning bespaart met regen van het eigen dak')
     'Regenwaterhergebruik_VasteTank_Besparingsaandeel'                                               = @('aandeel 0 tot 1', '', 'Diezelfde besparing als deel van de drinkwatervraag')
@@ -205,6 +216,8 @@ $Beschrijving = [ordered]@{
     'Bouwwijze_Areaal'                                                                               = @('tabel, ha', 'BouwwijzeK', 'Hoeveel hectare nieuwbouw er per bouwwijze staat')
     'ClaimRealisatie_NL'                                                                             = @('tabel, verhouding', '', 'Gerealiseerde stand gedeeld door de claim, landelijk')
     'ClaimRealisatie_Provincie'                                                                      = @('tabel, verhouding', '', 'Dezelfde verhouding per provincie')
+    'ClaimRealisatie_Stadregio'                                                                      = @('tabel, verhouding', '', 'Dezelfde verhouding per stadregio: de stad of het ommeland binnen een pendelregio, de eerste indeling waarop wonen en werken worden gealloceerd')
+    'ClaimRealisatie_Pendelregio'                                                                    = @('tabel, verhouding', '', 'Dezelfde verhouding per pendelregio, de tweede indeling waarop wonen en werken worden gealloceerd')
     'ClaimRealisatie_COROP'                                                                          = @('tabel, verhouding', '', 'Dezelfde verhouding per COROP-gebied')
     'ClaimRealisatie_NVM'                                                                            = @('tabel, verhouding', '', 'Dezelfde verhouding per NVM-woningmarktgebied')
     'ClaimRealisatie_Landbouw'                                                                       = @('tabel, verhouding', '', 'Gerealiseerde stand gedeeld door de claim voor de landbouw, per provincie en per gewasklasse')
@@ -226,9 +239,9 @@ $Beschrijving = [ordered]@{
 }
 
 # Waar de legenda's staan die de configuratie schrijft. Ze komen uit Export/Legendas en zijn
-# variantonafhankelijk, dus een enkele GeoDmsRun op /Indicatoren/<casus>/Zichtjaren/Export/Legendas/Schrijf
+# variantonafhankelijk, dus een enkele GeoDmsRun op /Indicatoren/<casus>/Zichtjaren/Export/Legendas/Write
 # volstaat voor een hele levering.
-$LegendaBron = 'C:\LocalData\RSopen_NL2120_productie\Indicatoren\Legendas'
+$LegendaBron = Join-Path $Bron 'Legendas'
 $Issue = $Issue.TrimStart('#')
 
 function Schoon([string]$Naam) {
@@ -250,7 +263,10 @@ function Schoon([string]$Naam) {
 # fractiegebaseerde opvolger. De bestanden blijven wel gewoon in LocalData staan.
 # Ook de losse per-itemkaarten (naamvorm Bereikbaarheid_Groen_...) vallen onder de uitsluiting;
 # op verzoek van Deltares (#717) gaat alleen de niet-druktegecorrigeerde fractiemaat mee.
-$NietUitleveren = @('BereikbaarheidGroen', 'Bereikbaarheid_Groen_')
+#
+# De blokposten van de piekbuiberging in m3 (Piekbuiberging_PerGrid_*) staan in de casusmap omdat de tabelstap
+# ze terugleest (#824). Ze gaan niet mee: op verzoek van Deltares levert de piekbuiberging geen volumes (#875).
+$NietUitleveren = @('BereikbaarheidGroen', 'Bereikbaarheid_Groen_', 'Piekbuiberging_PerGrid_')
 $NietUitleverenKolommen = @(
     'BereikbaarheidGroen_BBG_Tot300m_ExAgr_Groenaanbod_over_woning'
     'BereikbaarheidGroen_BBG_Tot300m_Groenaanbod_over_woning'
@@ -324,6 +340,10 @@ function Get-Herkomst([string]$Pad) {
         # opgeruimd worden, want anders eindigt het script erop en leest een aanroeper dat als mislukt.
         $tag = git -C $Pad describe --tags --exact-match 2>$null
         if ($LASTEXITCODE -ne 0) { $tag = '' }
+        # De modelversie is de laatste versietag van main in de geschiedenis van HEAD, met het aantal
+        # commits erna, zoals v2026.12-37-gabc1234. Zonder versietag in die geschiedenis faalt ook dit.
+        $versie = git -C $Pad describe --tags --match 'v*' 2>$null
+        if ($LASTEXITCODE -ne 0) { $versie = '' }
         $vuil = @(git -C $Pad status --porcelain 2>$null)
         $global:LASTEXITCODE = 0
     }
@@ -334,6 +354,7 @@ function Get-Herkomst([string]$Pad) {
 
     $r = @()
     $r += "Configuratie: commit $commit op branch $branch, " + $(if ($tag) { "getagd als $tag." } else { "niet getagd." })
+    $r += "  Modelversie: " + $(if ($versie) { "$versie." } else { "geen versietag in de geschiedenis van deze commit." })
     $r += "  Gelezen uit werkkopie $Pad."
     if ($vuil.Count -gt 0) {
         # Een commithash beschrijft de gebruikte configuratie alleen volledig als er niets openstond.
@@ -455,7 +476,7 @@ Get-ChildItem $Doel -Recurse -File -Filter '*.tif' | ForEach-Object {
 if ($metaGeschreven) { Write-Host "  $metaGeschreven legendabestanden geschreven" }
 if ($metaGemist) {
     Write-Warning ("Legenda ontbreekt voor: " + ($metaGemist -join ', ') +
-        ". Draai eerst GeoDmsRun op /Indicatoren/WLO_hoog_BAU/Zichtjaren/Export/Legendas/Schrijf.")
+        ". Draai eerst GeoDmsRun op /Indicatoren/WLO_hoog_BAU/Zichtjaren/Export/Legendas/Write.")
 }
 
 # Wat er in de LEESMIJ komt te staan, komt uit de doelmap zelf en niet uit de variantentabel bovenin.
@@ -559,18 +580,15 @@ $regels += "  te maken en horen niet bij elkaar opgeteld te worden. Tot #720 hee
 $regels += "  waterberging; in oudere leveringen staan de eerste dus als Waterberging_Vraag,"
 $regels += "  Waterberging_RestvraagPositief en Waterberging_Afname."
 $regels += ""
-$regels += "  Lees Piekbuiberging_Dekkingsgraad nooit los van Piekbuiberging_Dekkingsgraad_Ongeklemd."
-$regels += "  Opgave en aanbod worden per blok van 500 meter tegen elkaar weggestreept, en aanbod boven de"
-$regels += "  opgave in datzelfde blok vervalt, zichtbaar in Piekbuiberging_AanbodZonderOpgave_m3. De twee"
-$regels += "  dekkingsgraden zijn de onder- en bovengrens van dezelfde uitkomst. De blokmaat zelf is een"
-$regels += "  keuze zonder onderbouwing: op 100 meter komt de dekkingsgraad lager uit. Zie #720."
-$regels += ""
-$regels += "  Piekbuiberging_Aanbod_m3 is sinds #741 van betekenis veranderd zonder van naam te veranderen."
-$regels += "  Hij telde alle bergingscapaciteit en telt nu alleen die binnen bestaand bebouwd gebied, want"
-$regels += "  daar stond de opgave al op gemaskeerd. Het aanbod wordt daarmee kleiner en de dekkingsgraad"
-$regels += "  ook. Wat eruit valt staat als Piekbuiberging_AanbodBuitenBBG_m3 ernaast, dus de oude kolom is"
-$regels += "  terug te krijgen door die twee op te tellen. Leg een levering van voor en na #741 niet naast"
-$regels += "  elkaar zonder die optelling: het aanbod daalt dan zonder dat er iets aan het model is veranderd."
+$regels += "  De piekbuiberging rapporteert wat de maatregelen aan gevolgen wegnemen, in drie maten, elk"
+$regels += "  zonder en met de maatregelen (#875): de schade in euro, de verlaging van de waterdiepte in cm"
+$regels += "  en de woningen en de bedrijfsvloer waar het water boven het vloerpeil komt. Opgave, aanbod en"
+$regels += "  dekkingsgraad staan er niet in; het model rekent ze wel, om de dekking per blok af te leiden. De"
+$regels += "  diepteverlaging is geen hydraulisch berekende verlaging: elke cel in een blok verliest hetzelfde"
+$regels += "  aandeel van zijn diepte, het aandeel dat de maatregelen in dat blok bergen. De telling boven het"
+$regels += "  vloerpeil is een verwachting per cel, want het model kent geen kaart per pand: een cel die voor"
+$regels += "  een kwart nat is, telt een kwart van zijn woningen. Alleen woningen op de begane grond tellen,"
+$regels += "  en bedrijven in m2 vloer op de begane grond."
 $regels | Set-Content (Join-Path $Doel 'LEESMIJ.txt') -Encoding UTF8
 
 $totaal = Get-ChildItem $Doel -Recurse -File | Measure-Object Length -Sum

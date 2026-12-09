@@ -11,6 +11,10 @@
 // geschiktheid boven de afkapgrens ligt. Per subsector per cel de geschiktheid, maar dan 0 als die onder de
 // afkapgrens ligt.
 //
+// Onderdeel: Allocatie
+// Herkomst: geen eigen bronbestanden; kennis en rekenregels: discrete allocatie in GeoDMS (Object Vision,
+//   LandUseModelling)
+//
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 container Allocatie
@@ -57,56 +61,67 @@ container Allocatie
 	// Methodiek om smalle linten eruit te filteren, bijvoorbeeld volbouwen van kleinere wegen in de stad.
 	
 	// Stap 0: waar kijken de vormtoetsen naar? Alleen naar deze iteratie, of ook naar wat er dit zichtjaar al ligt.
-	attribute<Bool>              AlGealloceerdVoorDitZichtjaar (AdminDomain) := Context/ThisZichtjaar/Impl/AlGealloceerdVoorDitZichtjaar
-	, Descr = "Wat er bij de start van dit zichtjaar al gealloceerd was, dus in eerdere zichtjaren. Dat telt bewust NIET mee in de vormtoetsen: aangroeien mag binnen een zichtjaar, niet over zichtjaren heen, anders werkt het model zich over een reeks zichtjaren cel voor cel het landschap in. Staat op zichtjaarniveau omdat het binnen een zichtjaar constant is.";
+	attribute<Bool>              AlGealloceerdVoorDitZichtjaar (AdminDomain) := Context/ThisZichtjaar/Impl/AlGealloceerdVoorDitZichtjaar, Descr = "Wat er bij de start van dit zichtjaar al lag: wat eerdere zichtjaren alloceerden, en in het eerste zichtjaar de BAG-nieuwbouw. Dat telt bewust NIET mee in de vormtoetsen, behalve de BAG-nieuwbouw (IsBAGnieuwbouw): aangroeien mag binnen een zichtjaar, niet over zichtjaren heen, anders werkt het model zich over een reeks zichtjaren cel voor cel het landschap in. Staat op zichtjaarniveau omdat het binnen een zichtjaar constant is.";
+	attribute<Bool>              IsBAGnieuwbouw                (AdminDomain) := Context/ThisZichtjaar/Impl/IsBAGnieuwbouw, Descr = "De cellen met BAG-nieuwbouw uit de startstand. Ze tellen in elk zichtjaar mee in de vormtoetsen, voor de beukmaat en de clusteromvang, zodat een open cel in een wijk van de laatste jaren als inbreiding gebouwd kan worden; wat het model in eerdere zichtjaren bouwde telt niet mee (#899). Niet voor waterberging en stedelijk groen, die alleen hun eigen cellen tellen.";
 
 	attribute<Bool>              Gealloceerd_DitZichtjaar_AlleSectoren (AdminDomain) := recollect_by_cond(AdminDomain/IsCompactedDomain, /Classifications/Actor/Sector/xSubsector/LegtCelVast[StateVoorAllocatie/SubSector_rel]) && !AlGealloceerdVoorDitZichtjaar, Descr = "Alles wat dit zichtjaar al gealloceerd is, door welke sector dan ook: een woning naast een nieuw bedrijventerrein is geen versnipperde ontwikkeling, dus die mag aanhechten. Een landbouwlabel
 						telt niet mee, want dat legt de cel niet vast (#803); anders was elke landbouwcel voor de vormtoetsen een gealloceerde cel en kon een cluster overal aanhechten.";
 
 	attribute<Bool>              Gealloceerd_DitZichtjaar_EigenSector (AdminDomain) := recollect_by_cond(AdminDomain/IsCompactedDomain, IsDefined(StateVoorAllocatie/SubSector_rel) && lowercase(Sector/xSubsector/Sector_name[StateVoorAllocatie/SubSector_rel]) == lowercase(Sector_name)) && !AlGealloceerdVoorDitZichtjaar, Descr = "Alleen wat deze sector dit zichtjaar zelf gealloceerd heeft.";
 
-	attribute<Bool>              Gealloceerd_EerdereIters      (AdminDomain) := =lowercase(Sector_name) == lowercase('waterberging')
+	attribute<Bool>              Gealloceerd_EerdereIters      (AdminDomain) := =lowercase(Sector_name) == lowercase('waterberging') || lowercase(Sector_name) == lowercase('StedelijkGroen')
 	                                                                            ? 'Gealloceerd_DitZichtjaar_EigenSector'
-	                                                                            : 'Gealloceerd_DitZichtjaar_AlleSectoren'
-	, Descr = "Waterberging telt alleen zijn eigen cellen mee: de minimale clusteromvang is daar een functionele eis, want een bergingsgebied moet zelf groot genoeg zijn om water vast te houden, en dat wordt niet anders van woningen ernaast. Voor de overige sectoren gaat het om versnippering in het landschap, en dan telt elke nieuwe ontwikkeling van dit zichtjaar als aanhechting.";
+	                                                                            : 'Gealloceerd_DitZichtjaar_AlleSectoren || IsBAGnieuwbouw'
+	, Descr = "Waterberging en stedelijk groen tellen alleen hun eigen cellen mee: de minimale omvang en de breedte zijn daar een functionele eis, want een bergingsgebied moet zelf water vasthouden en een park moet zelf groot en breed genoeg zijn, en dat wordt niet anders van woningen ernaast (#906). Voor de overige sectoren gaat het om versnippering in het landschap, en dan telt elke nieuwe ontwikkeling van dit zichtjaar als aanhechting, en de BAG-nieuwbouw (#899). Het bestaande groen en water van stedelijk groen telt hier niet mee maar alleen voor de omvang, in OmvangBasis (#906).";
 
-	attribute<Bool>              Gealloceerd_Basis             (AdminDomain) := IsDefined(per_SectorxSubsector_recoll) || Gealloceerd_EerdereIters
-	, Descr = "De verzameling waarop de erosie, de dilatie en de districten bepaald worden: de cellen van deze iteratie plus alles wat er dit zichtjaar al ligt, zodat een cluster kan aangroeien. De bestaande bebouwing uit het basisjaar telt hier nooit in mee: zou dat wel zo zijn, dan haalt elke losse cel naast een dorp de toets en is de minimale clusteromvang betekenisloos.";
+	attribute<Bool>              Gealloceerd_Basis             (AdminDomain) := IsDefined(per_SectorxSubsector_recoll) || Gealloceerd_EerdereIters, Descr = "De verzameling waarop de erosie, de dilatie en de districten bepaald worden: de cellen van deze iteratie plus alles wat er dit zichtjaar al ligt en, behalve bij waterberging en stedelijk groen, de BAG-nieuwbouw, zodat een cluster kan aangroeien. De bestaande bebouwing uit het basisjaar telt hier nooit in mee: zou dat wel zo zijn, dan haalt elke losse cel naast een dorp de toets en is de minimale clusteromvang betekenisloos.";
 
-	attribute<Bool>              IsVrijgekomenPerceel          (AdminDomain) := = lowercase(Sector_name) == lowercase('Wonen') ? 'Context/ThisZichtjaar/Impl/TredeDynamischeUrbanContour/AanDeBeurt' : 'const(FALSE, AdminDomain)'
-	, Descr = "De cellen met woningen van de percelen die de herontwikkelingskans van wonen in dit zichtjaar vrij liet (#869), alleen voor wonen. Zo'n perceel is zelf de ontwikkeleenheid en meestal een of enkele losse cellen,
-						dus de erosie en de minimale clusteromvang hieronder gelden daar niet: die houden linten en snippers uit het landschap, en een herontwikkeld perceel in bestaand woongebied is geen van beide.";
+	attribute<Bool>              IsVrijgekomenPerceel          (AdminDomain) := = lowercase(Sector_name) == lowercase('Wonen') ? 'Context/ThisZichtjaar/Impl/TredeDynamischeUrbanContour/AanDeBeurt' : 'const(FALSE, AdminDomain)', Descr = "De cellen met woningen van de percelen die de herontwikkelingskans van wonen in dit zichtjaar vrij liet (#869), alleen voor wonen. Zo'n perceel is zelf de ontwikkeleenheid en meestal een of enkele losse cellen,
+	                                                                            dus de erosie en de minimale clusteromvang hieronder gelden daar niet: die houden linten en snippers uit het landschap, en een herontwikkeld perceel in bestaand woongebied is geen van beide.";
+	attribute<Bool>              IsZonderVormtoets             (AdminDomain) := IsVrijgekomenPerceel, Descr = "De cellen waar de erosie en de minimale clusteromvang hieronder niet gelden: een vrijgekomen perceel (#869).";
 
 	// Stap 1: Erosie - cel overleeft alleen als alle 8 buren ook gealloceerd zijn
 	parameter<float32>           BuurCellenEis                               := ='ModelParameters/Advanced/MorfologischeCleaning_BuurCellen_'+Sector_name, Descr = "De minimale beukmaat voor deze sector. Staat per sector omdat een bedrijventerrein van 50 meter breed vreemd is en een woonstraat van 50 meter niet.";
 	attribute<bool>              Eroded                        (AdminDomain) := potential(float32(Gealloceerd_Basis), Distmatrices_25m/pot25m/binair) >= BuurCellenEis + 1f, Descr = "Cel overleeft alleen als een parameteriseerd aantal buren ook gealloceerd zijn.";
 	// Stap 2: Dilatie - een cel hoort bij het geopende resultaat als minstens een buur de erosie overleefde
 	attribute<Bool>              Dilated                       (AdminDomain) := potential(float32(Eroded), Distmatrices_25m/pot25m/binair) >= 1f, Descr = "Cel hoort bij het geopende resultaat als minstens een buurcel de erosie overleefde.";
+	// Stap 2b: een bredere opening voor werken en stedelijk groen buiten de woonkern
+	parameter<UInt32>            BreedStraal                                 := = lowercase(Sector_name) == lowercase('Werken') || lowercase(Sector_name) == lowercase('StedelijkGroen') ? 'uint32(ModelParameters/Advanced/MorfologischeCleaning_Straal_Buitenstedelijk_'+Sector_name+' / 1[meter])' : '0', Descr = "De straal in meter van de schijf die buiten de woonkern helemaal gevuld moet zijn, uit ModelParameters/Advanced/MorfologischeCleaning_Straal_Buitenstedelijk_<sector> voor werken (#911) en stedelijk groen (#931); 0 voor de andere sectoren.";
+	attribute<Bool>              Dilated_Breed                 (AdminDomain) := = BreedStraal == 0
+	                                                                            ? 'const(TRUE, AdminDomain)'
+	                                                                            : 'potential(float32(potential(float32(Gealloceerd_Basis), Distmatrices_25m/pot'+string(BreedStraal)+'m/Flat2) >= sum(Distmatrices_25m/pot'+string(BreedStraal)+'m/Flat2) - 0.5f), Distmatrices_25m/pot'+string(BreedStraal)+'m/Flat2) >= 1f'
+	, Descr = "Hoort de cel bij een deel dat een volle schijf met straal BreedStraal bevat: erosie en dilatie met die schijf. Zo valt buiten de woonkern een strook werken of stedelijk groen af die smaller is dan twee keer de straal plus een cel, ook als hij de beukmaat van de sector haalt (#911, #931).";
+	attribute<Bool>              IsWoonkern                    (AdminDomain) := /BaseData/Grondgebruik/BRT/IsWoonkern/Per_AdminDomain;
 	// Stap 3: Originele allocatie AND binnen gedilateerd gebied
-	attribute<Bool>              Cleaned                       (AdminDomain) := Gealloceerd_Basis && Dilated, Descr = "Originele allocatie AND binnen gedilateerd gebied.";
-	attribute<bool>              IsAfgewezen_dmv_Morfologie    (AdminDomain) := IsDefined(per_SectorxSubsector_recoll) && NOT(Cleaned) && !IsVrijgekomenPerceel, Descr = "Afgewezen door morfologische cleaning, behalve op een vrijgekomen perceel (IsVrijgekomenPerceel, #869). Alleen cellen van deze iteratie kunnen worden afgewezen; wat al gealloceerd was blijft staan.";
+	attribute<Bool>              Cleaned                       (AdminDomain) := Gealloceerd_Basis && Dilated && (IsWoonkern || Dilated_Breed), Descr = "Originele allocatie AND binnen gedilateerd gebied, en buiten de woonkern bij werken en stedelijk groen ook binnen de bredere opening (Dilated_Breed).";
+	attribute<bool>              IsAfgewezen_dmv_Morfologie    (AdminDomain) := IsDefined(per_SectorxSubsector_recoll) && NOT(Cleaned) && !IsZonderVormtoets, Descr = "Afgewezen door morfologische cleaning, behalve waar de vormtoets niet geldt (IsZonderVormtoets: een vrijgekomen perceel, #869). Alleen cellen van deze iteratie kunnen worden afgewezen; wat al gealloceerd was blijft staan.";
 
-	unit<uint32> VindAangeslotenCellen := district_8(Cleaned), Descr = "Districten van aaneengesloten gealloceerde cellen."
+	// Stap 4: de omvang, waarvoor stedelijk groen ook het bestaande groen en water meetelt
+	attribute<Bool>              BestaandGroenVoorOmvang       (AdminDomain) := = lowercase(Sector_name) == lowercase('StedelijkGroen') ? 'Context/ThisZichtjaar/Impl/StedelijkGroenClaim/BestaandGroenInVormtoets' : 'const(FALSE, AdminDomain)'
+	, Descr = "Het bestaande groen en water dat stedelijk groen meetelt voor de minimale omvang van een park, als ModelParameters/StedelijkGroen/VormtoetsTeltBestaandGroenEnWater aanstaat; voor de andere sectoren niets. Het telt niet mee voor de breedte, want dan haalt een losse cel langs een sloot of plantsoen de beukmaat al door wat er naast ligt (#906).";
+	attribute<Bool>              OmvangBasis                   (AdminDomain) := Cleaned || (BestaandGroenVoorOmvang && !IsDefined(per_SectorxSubsector_recoll))
+	, Descr = "De cellen waarop de districten voor de minimale omvang bepaald worden: wat de breedte-eis haalt, plus bij stedelijk groen het bestaande groen en water, zodat een park dat aan een bestaand park of een watergang grenst diens omvang meekrijgt. Een cel die deze iteratie alloceert telt alleen als hij de breedte-eis haalt.";
+
+	unit<uint32> VindAangeslotenCellen := district_8(OmvangBasis), Descr = "De aaneengesloten stukken van OmvangBasis en de stukken daartussen, met 8-connectiviteit, en per cel de oppervlakte van zijn stuk en of dat groot genoeg is."
 	{
-		attribute<ha>   Oppervlakte                (AdminDomain) := (pcount(Districts)[float32] * AdminDomain/NrHaPerCell)[Districts];
-		attribute<bool> IsNonGroup                 (AdminDomain) := Oppervlakte == const(max(Oppervlakte), AdminDomain) && max(Oppervlakte) >= 0.5f * rdc_meter/areaal;
+		attribute<ha>   Oppervlakte                (AdminDomain) := OmvangBasis ? (pcount(Districts)[float32] * AdminDomain/NrHaPerCell)[Districts] : 0[ha], Descr = "De oppervlakte van het aaneengesloten stuk van OmvangBasis waartoe de cel behoort, en 0 buiten OmvangBasis.";
 		
 		parameter<bool> IsWaterbergingSector                     := lowercase(sector_name) == lowercase('waterberging');
-		attribute<bool> IsWoonkern                 (AdminDomain) := /SourceData/Grondgebruik/BRT/IsWoonkern/Per_AdminDomain;
-		parameter<ha>   Minimum_alloc_group_size_Binnenstedelijk := ='ModelParameters/Advanced/minimum_alloc_group_size_Binnenstedelijk_'+sector_name;
-		parameter<ha>   Minimum_alloc_group_size_Buitenstedelijk := ='ModelParameters/Advanced/minimum_alloc_group_size_Buitenstedelijk_'+sector_name;
+		attribute<bool> IsWoonkern                 (AdminDomain) := /BaseData/Grondgebruik/BRT/IsWoonkern/Per_AdminDomain;
+		parameter<ha>   Minimum_alloc_group_size_Binnenstedelijk := ='ModelParameters/Advanced/minimum_alloc_group_size_'+(IsWaterbergingSector ? 'Waterberging' : 'Binnenstedelijk_'+sector_name), Descr = "Waterberging kent een minimum zonder onderscheid binnen of buiten de woonkern, en gebruikt die via IsAllocGroupLargeEnough_Waterberging; de verwijzing hier houdt de generieke tak oplosbaar.";
+		parameter<ha>   Minimum_alloc_group_size_Buitenstedelijk := ='ModelParameters/Advanced/minimum_alloc_group_size_'+(IsWaterbergingSector ? 'Waterberging' : 'Buitenstedelijk_'+sector_name);
 		parameter<bool> HeeftGeenMinimumGroepsgrootte            := =IsWaterbergingSector ? 'FALSE' : '!IsDefined(Minimum_alloc_group_size_Buitenstedelijk)', Descr = "Sectoren zonder minimum groepsgrootte (i.e. wind, met null_f in Advanced) alloceren losse cellen; de groepsgroottetoets is dan niet van toepassing.";
 		
-		attribute<bool> IsAllocGroupLargeEnough_Generiek (AdminDomain) := ../IsVrijgekomenPerceel || (IsWoonkern
-		                                                                  ? Oppervlakte >= Minimum_alloc_group_size_Binnenstedelijk && NOT(IsNonGroup)
-		                                                                  : Oppervlakte >= Minimum_alloc_group_size_Buitenstedelijk && NOT(IsNonGroup)), Descr = "Op een vrijgekomen perceel altijd waar (#869).";
-		attribute<bool> IsAllocGroupLargeEnough_Waterberging (AdminDomain) := ='Oppervlakte >= ModelParameters/Advanced/Minimum_alloc_group_size_Waterberging && NOT(IsNonGroup)';
+		attribute<bool> IsAllocGroupLargeEnough_Generiek (AdminDomain) := ../IsZonderVormtoets || (IsWoonkern
+		                                                                  ? Oppervlakte >= Minimum_alloc_group_size_Binnenstedelijk
+		                                                                  : Oppervlakte >= Minimum_alloc_group_size_Buitenstedelijk), Descr = "Waar de vormtoets niet geldt altijd waar (../IsZonderVormtoets, #869).";
+		attribute<bool> IsAllocGroupLargeEnough_Waterberging (AdminDomain) := ='Oppervlakte >= ModelParameters/Advanced/Minimum_alloc_group_size_Waterberging';
 		attribute<bool> IsAllocGroupLargeEnough    (AdminDomain) := =IsWaterbergingSector ? 'IsAllocGroupLargeEnough_Waterberging' : HeeftGeenMinimumGroepsgrootte ? 'const(TRUE, AdminDomain)' : 'IsAllocGroupLargeEnough_Generiek';
 		
-		attribute<bool> IsAfgewezen_Generiek       (AdminDomain) := Cleaned && IsDefined(per_SectorxSubsector_recoll) && !../IsVrijgekomenPerceel && (IsWoonkern //Cleaned-conditie: alleen daadwerkelijk gealloceerde cellen afwijzen; anders worden ook kleine niet-gealloceerde gaten (FALSE-districten) cumulatief uitgesloten (#594). De extra conditie op per_SectorxSubsector_recoll houdt cellen uit eerdere iteraties buiten de afwijzing wanneer ClusterToetsCumulatief aanstaat.
-		                                                            ? Oppervlakte < Minimum_alloc_group_size_Binnenstedelijk && NOT(IsNonGroup)
-		                                                            : Oppervlakte < Minimum_alloc_group_size_Buitenstedelijk && NOT(IsNonGroup));
-		attribute<bool> IsAfgewezen_Waterberging   (AdminDomain) := ='Cleaned && IsDefined(per_SectorxSubsector_recoll) && Oppervlakte < ModelParameters/Advanced/Minimum_alloc_group_size_Waterberging && NOT(IsNonGroup)';
+		attribute<bool> IsAfgewezen_Generiek       (AdminDomain) := Cleaned && IsDefined(per_SectorxSubsector_recoll) && !../IsZonderVormtoets && (IsWoonkern //Cleaned-conditie: alleen cellen die de erosie en dilatie overleven worden hier op hun clusteromvang afgewezen; de andere wijst IsAfgewezen_dmv_Morfologie af (#594). De extra conditie op per_SectorxSubsector_recoll houdt cellen uit eerdere iteraties van dit zichtjaar buiten de afwijzing, want Gealloceerd_Basis telt die mee voor de districten.
+		                                                            ? Oppervlakte < Minimum_alloc_group_size_Binnenstedelijk
+		                                                            : Oppervlakte < Minimum_alloc_group_size_Buitenstedelijk);
+		attribute<bool> IsAfgewezen_Waterberging   (AdminDomain) := ='Cleaned && IsDefined(per_SectorxSubsector_recoll) && Oppervlakte < ModelParameters/Advanced/Minimum_alloc_group_size_Waterberging';
 		attribute<bool> IsAfgewezen                (AdminDomain) := =IsWaterbergingSector ? 'IsAfgewezen_Waterberging' : HeeftGeenMinimumGroepsgrootte ? 'const(FALSE, AdminDomain)' : 'IsAfgewezen_Generiek';
 	}
 	
@@ -116,8 +131,8 @@ attribute<bool>              IsAfgewezen             (CompactedAdminDomain) := c
 	
 attribute<bool>              IsAfgewezen_Cumulatief  (CompactedAdminDomain):= = Context/IsFirstIter ? 'IsAfgewezen' : Context/PrevItername+'/Allocatie/IsAfgewezen_Cumulatief || IsAfgewezen', Descr = "Cumulatieve afwijzing over iteraties.";
 	
-attribute<Sector/xSubsector> per_SectorxSubsector    (CompactedAdminDomain) := IsDefined(per_SectorxSubsector_initial) && IsAllocGroupLargeEnough ? per_SectorxSubsector_initial : null_b, Descr = "SectorxSubsector na controle op groepsgrootte.";
-attribute<OP>                per_OP                  (CompactedAdminDomain) := IsDefined(per_OP_initial) && IsAllocGroupLargeEnough ? per_OP_initial : null_b, Descr = "OP na controle op groepsgrootte.";
+attribute<Sector/xSubsector> per_SectorxSubsector    (CompactedAdminDomain) := IsDefined(per_SectorxSubsector_initial) && IsAllocGroupLargeEnough && !IsAfgewezen ? per_SectorxSubsector_initial : null_b, Descr = "SectorxSubsector na de vormtoets: de groep is groot genoeg en de cel is in deze iteratie niet afgewezen. De tweede eis wijst ook af wat de erosie en dilatie niet overleeft (IsAfgewezen_dmv_Morfologie), ook bij een sector zonder minimale clusteromvang.";
+attribute<OP>                per_OP                  (CompactedAdminDomain) := IsDefined(per_OP_initial) && IsAllocGroupLargeEnough && !IsAfgewezen ? per_OP_initial : null_b, Descr = "OP na de vormtoets, zoals per_SectorxSubsector.";
 	
 	
 }

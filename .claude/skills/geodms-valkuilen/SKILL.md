@@ -15,9 +15,19 @@ De oplossing is niet de container hernoemen maar de verwijzing kwalificeren: sch
 
 Uitzondering: verwijzingen die in samengestelde strings zitten zijn niet met een slash te kwalificeren. Daarom staan `PotentieleStates`, `Suitabilities` en `Beschikbaarheden` in het meervoud naast hun enkelvoudige tegenhanger.
 
+Dezelfde zoekweg loopt ook langs de `using` van de containers boven het sjabloon. Een sjabloon in `Templates/Indicatoren` dat een item van de plek van aanroep met een kale naam wil lezen, kan zo bij een gelijknamig item uitkomen dat via een `using` van `Templates` zichtbaar is. In november 2026 (#439) wees een kale `Impl/` uit `BereikbaarheidGroen_T` naar `/SourceData/RegioIndelingen/impl`. Laat de aanroep zijn eigen container meegeven en spreek die aan met een prefix, zoals `ThisYear/` in `Woondiensten_T` en `BereikbaarheidGroen_T`. `@sourcedescr` laat zien waar een naam werkelijk heen wijst.
+
 ### Een gegenereerde container schermt de naam van zijn ouder af
 
 Binnen een container die `for_each_nedv` aanmaakt zoekt een ongekwalificeerde naam eerst in die container zelf. Staat daar een item met dezelfde naam als het ouderitem dat je bedoelt, dan wijst de verwijzing naar zichzelf en meldt GeoDMS Invalid Recursion, met een vervolgfout op een willekeurig ander item in de buurt (in september 2026 een `Unknown identifier org_rel` twee containers verderop). Voorbeeld: `container Delta := for_each_nedv(klassen, 'Totaal * sleutel', ...) { Totaal := add(...); }` waarbij `Totaal` in de generator het totaal van de ouder moest zijn. Geef het ouderitem een andere naam (`NaBAG`) of kwalificeer volledig.
+
+### Een kolom met de naam van wat hij leest, leest zichzelf
+
+Dezelfde afscherming treedt ook op zonder `for_each`. Onder een unit zoekt een kale naam eerst onder die unit zelf, en GeoDMS maakt in namen geen onderscheid tussen hoofd- en kleine letters. Een kolom `attribute<float32> lot (Selectie) := Lot[org_rel]` onder een `select_with_org_rel` leest dus zichzelf en niet het attribuut `Lot` van het domein waaruit geselecteerd is. Bij een uitdraai van de herschatting van werken (#708) gaf dat op 13 november 2026 op `lot` en `insample` de melding `Calulation rule would create a circular dependency` (zo spelt GeoDMS het) en ErrorLevel 1, terwijl de parquet wel werd geschreven, alleen zonder die twee kolommen. Geef de kolom een andere naam dan het bronitem, of verwijs naar het bronitem met zijn volledige pad.
+
+### De schrijfwijze van een naam komt van de eerste definitie die GeoDMS leest
+
+GeoDMS maakt in namen geen onderscheid tussen hoofd- en kleine letters en bewaart elke naam een keer. De schrijfwijze die het eerst geparsed wordt, geldt daarna voor elk item met die naam, waar het ook staat. Verhuist een item naar een bestand dat later geladen wordt, dan kan zijn naam in de GUI en in het log van schrijfwijze veranderen, zonder dat er in dat item iets veranderd is. Bij #440 heette de container `BBG/Dominant` na de verhuizing van SourceData naar BaseData ineens `dominant`, omdat het attribuut `dominant (pand)` in `SourceData/Vastgoed/BAG.dms` nu eerder gelezen werd. Bestanden en uitkomsten bleven gelijk; een kolomkop of bestandsnaam die uit de itemnaam wordt opgebouwd, zou wel mee kunnen veranderen. Geef gelijknamige items dezelfde schrijfwijze, en vergelijk na een verhuizing de itempaden in de logs van voor en na op hoofdletters.
 
 ### `Diagnose.dms` heeft geen `using`
 
@@ -49,6 +59,14 @@ Dezelfde tie-break bijt nog een keer zodra je een vlag pas NA de vergridding opz
 
 Selecteer daarom eerst de records op de vlag en vergrid daarna de selectie, en zet een negatie ook voor de vergridding. Leg naast elke vergridde laag een restpost, het areaal van de geselecteerde bron dat niet in het raster terugkomt. Die hoort nul te zijn, en een restpost die niet nul is wijst precies op deze volgordefout.
 
+## dms_ en geos_ lezen een ongeldige polygoon anders
+
+Op geldige polygonen geven de `dms_`- en de `geos_`-operatoren hetzelfde, op ongeveer 1e-8 m2 per element. Op ongeldige invoer lopen ze uiteen, zonder melding. `dms_` leest elk element met de even-oneven-regel, dus twee delen van een element die elkaar overlappen worden een gat, waar `geos_` ze samenvoegt; een unie over elementen heen telt wel elke bedekking mee. Een strik (een ring die zichzelf kruist) verliest in `geos_buffer_multi_polygon` de helft. En `geos_union_polygon` kan een ring met de verkeerde draairichting teruggeven: in `Read_NVM_2011_COROP2022Begrenzing_shp/ZonderBuitengebied/NVM_2011_2` kwam Bergen op Zoom en omgeving onder geos uit op -463,6 km2 en onder dms op +463,6 km2. Een selectie op `area > 0` laat zo'n regio stil vallen.
+
+Luid in plaats van stil, maar ook alleen bij `dms_`: een unie of split-unie neemt zijn raster uit het opgegeven bereik van de values unit en weigert een operand daarbuiten (`lies outside the fixed frame of this fold`); overlay en difference zijn daarop niet nagekeken. `geos_` kijkt niet naar dat bereik. Daarom heeft `rdc_meter` altijd het bereik van Nederland, ook met een provincie als `StudyArea`: de bronnen worden landelijk ingelezen, en met de omhullende van de provincie als bereik vielen de unies van landelijke invoer om, zoals de CBS-grenzen, de BGT-klaverbladen en de Stichtse Rotonde. Het studiegebied bepaalt alleen de omvang van de rasters, via `Geography/x_min` tot en met `y_max`; een berekening die het studiegebied in rechthoeken of tegels deelt, neemt die vier en niet `LowerBound(rdc_meter)`. Ontloop het bereik niet met een cast naar `rdc_meter_base`: GeoDMS wil het juist valideren (ObjectVision/GeoDMS#1353, gesloten als not planned), en een vast bereik laat de dms-folds voor opeenvolgende bewerkingen hetzelfde raster gebruiken. Een buffer kadert elk element op zijn eigen omvang en heeft hier geen last van.
+
+Ook bij geldige invoer verschilt de buffer: GEOS vereenvoudigt de invoer eerst met 1 procent van de afstand, dms houdt elk hoekpunt. Bij 350 m rond twee miljoen panden scheelt het xor-oppervlak 0,1 procent, en de buffer van 250 m rond de grote kernen (`BaseData/Omgeving/BebouwdGebied/GroteKern`) geeft na poly2grid 814 van de 145,6 miljoen cellen van Nederland anders. In de pandtypering wisselt landelijk een paar panden onder dms van twee-onder-een-kap naar vrijstaand, waarschijnlijk omdat hun buffers van 20 cm elkaar daar net niet meer raken. Na een wissel van operatorfamilie is een ontkoppeld bestand dus niet meer hetzelfde, terwijl zijn fingerprint niet verandert; maak de betrokken basedata opnieuw met `AlwaysRemakeDecoupledFiles`.
+
 ## ExplicitSuppliers op een container
 
 `ExplicitSuppliers` op een CONTAINER lift niet mee wanneer je een los kind opvraagt. Bij `for_each`-containers kun je een schrijfactie dus niet aan de container hangen en erop rekenen dat hij meekomt.
@@ -62,6 +80,31 @@ De andere kant van dezelfde eigenschap. Wijs je een UNIT of container aan als ex
 Zo kwam op 2026-09-11 (#823) de tabel `Tabellen/PerIndeling/Tabel` op de landschapsindeling bij `AfleidingPandType/Write_WP5` terecht: `Tabel := Regio`, `Regio := LandschapsRegio`, daaronder `container BronRiv := Rivieren_NbSGenuanceerd`, daaronder `Sloopgebied/Pand := BAG/PerJaar/Y2023/pand`, en daar staat de schrijver van de WP5-mmd die het proces al leest. Per run 34 minuten wachten op een schrijfhandle, of een hang. De losse kolom `Tabel/Regio_name` opvragen schreef dezelfde csv zonder dit alles, want de storage zit op de unit maar de subboomwandeling niet.
 
 **Regel:** een expliciete leverancier is een data-item (een kolom van de tabel, de kaart zelf), nooit de unit of container, tenzij je bewust alles eronder wilt bijwerken. Aliascontainers naar zware bronnen (`container BronRiv := ...`) maken het bereik van zo'n wandeling onvoorspelbaar; wie een unit toch als leverancier gebruikt moet de boom eronder kennen tot achter elke alias.
+
+## ExplicitSuppliers legt geen volgorde vast
+
+Een expliciete leverancier wordt bijgewerkt, maar het item zelf wacht er niet op: GeoDMS rekent het item en zijn expliciete leverancier tegelijk. Een reeks stappen die na elkaar moet om het geheugen te begrenzen, zoals de banden van een groot raster, loopt zo toch tegelijk. Gemeten op 1 december 2026 (#884) met GeoDms20.30.0.m: de acht banden van de landelijke waterkaart op 2,5 meter begonnen in dezelfde seconde, met de expliciete leverancier eerst op het eindresultaat van de vorige band en daarna op het eerste zware item van de band; de geheugenrem stopte het proces bij 87 en 73 GB.
+
+Een volgorde houdt wel als de stap het resultaat van de vorige als data leest. `OppervlakPerCel_Dicht_T` in `BaseData/Grondgebruik/BGT.dms` laat elke band `IsDefined(sum(<vorige band>/Resultaat))` opnemen in de selectie van zijn vlakken en in zijn koppeling naar AdminDomain; de landelijke groenkaart in 30 banden bleef zo rond 17 GB en kostte 76 s. Zet de controle op een afgeleide nul en niet op de voorwaarde zelf (zie hieronder over `IntegrityCheck = "This"`), en laat die nul in de rekengraaf meetellen, anders vuurt hij niet.
+
+## Een gedeelde tussenuitkomst blijft staan tot de laatste afnemer
+
+GeoDMS rekent een expressie die op meer plekken gelijk is een keer uit en deelt de uitkomst, ook tussen items die verder niets met elkaar te maken hebben. Die uitkomst blijft in het geheugen tot de laatste afnemer haar heeft gebruikt. Rekenen de afnemers tegelijk, dan kost dat niets extra. Rekent de een lang na de ander, dan staat alles wat de eerste met de tweede deelt al die tijd in het geheugen. Dat geldt ook voor twee items in een aanroep van GeoDmsRun: het tweede item houdt vanaf het begin vast wat het met het eerste deelt. Een wachtvoorwaarde, een PhaseContainer of de budgetvlag `/SB30000` helpen dan niet, want die regelen alleen de volgorde, en de latere afnemer heeft de uitkomst nog nodig.
+
+Gemeten op 1 december 2026 met GeoDms20.30.0.m, in een los voorbeeld zonder data met ketens van dertig banden van 50 miljoen cellen, waarin elke band op de vorige wacht. Ketens A en B hebben dezelfde banden.
+
+| Wat er rekent | Hoogste eigen geheugen |
+|---|---|
+| keten A alleen | 0,86 GB |
+| A en B tegelijk in een item | 1,85 GB |
+| A en B als twee items na elkaar in een aanroep | 12,3 GB |
+| A en B in een item, waarin B op A wacht | 12,3 GB |
+| A en daarna een keten met banden die een kolom smaller zijn | 0,89 GB |
+| A en B als twee items na elkaar, met de reparatie hieronder | 0,88 GB |
+
+Zo ging het bij #884 met de BGT-oppervlakken. `OppervlakPerCel_Dicht_T` in `BaseData/Grondgebruik/BGT.dms` rekent een landelijke kaart op 2,5 meter in dertig banden van 500 miljoen cellen, en groen, water en bruin hebben dezelfde banden. De rij en kolom van elke cel, `PointRow(id(Raster_2_5m))` en `PointCol(id(Raster_2_5m))`, waren daardoor in de drie kaarten dezelfde expressie, samen 3,7 GB per band, en groen, water en bruin na elkaar in een proces liepen boven de 112 GB. `id()` zelf houdt GeoDMS niet vast, alleen wat eruit wordt afgeleid.
+
+De reparatie is de eerste bewerking op de gedeelde invoer per afnemer laten verschillen. Het sjabloon telt de nul waarmee een band op de vorige wacht bij de celcoördinaten op, `id(Raster_2_5m) + point_yx(Nul, Nul)`, en laat de eerste band op de vlakken van zijn eigen kaart wachten in plaats van op `TRUE`, want ook een constante nul is in elke kaart dezelfde expressie. Een nul in de deler, `PointRow(id(Raster_2_5m)) / (Factor + Nul)`, hielp niet: de rij zelf bleef gedeeld. Groen, water en bruin na elkaar in een proces kwamen landelijk zo uit op 17,7 GB, met dezelfde kaarten tot op het laatste cijfer, en `batch/RunAllocatie.ps1` maakt ze daarom samen in een stap. Het gedrag is gemeld in ObjectVision/GeoDMS#1419, met het voorbeeld zonder data erbij.
 
 ## Een StorageName die niemand opvraagt schrijft niets
 
@@ -173,7 +216,7 @@ Nagebootst op 2026-09-17 in een losse dms met GeoDms20.17.0.m: een kaart van vie
 Schrijf zo'n kaart daarom met een apart item zonder subitems. In de laag Bronnen van #824 staan de schrijvers van `Grondgebruik/Verandering` in een eigen container:
 
 ```
-container Schrijf
+container Write
 {
 	attribute<UInt8> Verstedelijking (AdminDomain) := UInt8(Verandering/Verstedelijking), StorageName = "=replace(StorageStr, '@V@', 'Verstedelijking')", StorageType = "gdalwrite.grid";
 }
@@ -181,13 +224,19 @@ container Schrijf
 
 Kijk bij elke nieuwe `StorageName` of het item een blok met subitems opent. Grep een log op `Domain should be 2-dimensional`, en tel bij een geschreven tabel de kolommen tegen de configuratie.
 
+## Een kolom van een geschreven tabel die een andere kolom leest
+
+Een tabel met `StorageType = "gdalwrite.vect"` schrijft al zijn attributen in een keer. Leest een van die attributen een ander attribuut van dezelfde tabel, zoals `verhouding := claim_woningen / claim_tigris`, dan kan het schrijven omvallen op `check failure: self->HasInterest()` en `Unable to complete calculating data when trying to store it`, met de naam van het gelezen attribuut in de foutregel. De csv staat dan vaak toch helemaal op schijf, dus een blik op het bestand zegt niet dat het goed ging. Gezien op 22 november 2026 op GeoDms20.28.0.m in `Diagnose/Claims/Verzorgend` (#911): een tussencontainer voor de gelezen kolommen hielp niet, kolommen die alleen buiten de tabel lezen wel. Reken een afgeleide kolom dus buiten de tabel uit en neem hem op met `union_data`, net als de andere kolommen.
+
+Bij hetzelfde werk gaf de valkuil van een kolom met de naam van wat hij leest (zie Naamafscherming) twee keer Invalid Recursion: een kolom `regio` naast een unit `Regio`, en een kolom `verhouding` naast een container `Verhouding`.
+
 ## Een handmatige lijst die korter is dan het domein wordt stil aangevuld
 
 Een unit met `nrofrows` en attributen als uitgeschreven lijst, zoals de tabel `Checks` in `Diagnose.dms`, moet met de hand in de pas blijven, en dat faalt op twee manieren waarvan er maar een luid is. Een lijst die LANGER is dan het domein valt om met exit 1 en `DoArrayAssignment: Index N out of range`. Een lijst die KORTER is geeft exit 0: GeoDMS vult de rest stil aan met nulls, de stap meldt succes en de uitdraai ziet er normaal uit.
 
 Zet daarom op elke handmatige lijst `IntegrityCheck = "all(IsDefined(this))"`; dezelfde te korte lijst geeft dan exit 1 met `Only N values were provided, but domain has M values`. Zet de check inline op de data en niet op een aparte parameter, want een check op de parameter die zelf de check is geeft `Invalid Recursion in UpdateMetaInfo`. Alle handmatige lijsten in `Diagnose.dms` dragen die check. Meet zo'n kanarie twee kanten op, met en zonder de bewaking: een kanarie die alleen met de bewaking is gemeten bewijst niet dat de bewaking het verschil maakt, want de engine zelf kan ook omvallen. En tel zo'n lijst op het unitblok via accolade-telling en niet met een vast regelvenster, dat loopt door in de volgende unit.
 
-De grotere les: een meetharnas dat niemand aanroept is even blind als een harnas dat niets meet. Een te lange lijst gaf twee dagen exit 1 op `/Diagnose/GenerateAll` zonder dat iemand het opvroeg. Hang de diagnose daarom achter een run aan, zoals `-DiagnoseNaZichtjaar` in `batch/Run2120.ps1` doet, in plaats van hem los te draaien wanneer het uitkomt.
+De grotere les: een meetharnas dat niemand aanroept is even blind als een harnas dat niets meet. Een te lange lijst gaf twee dagen exit 1 op `/Diagnose/GenerateAll` zonder dat iemand het opvroeg. Hang de diagnose daarom achter een run aan, zoals `-DiagnoseNaZichtjaar` in `batch/RunAllocatie.ps1` doet, in plaats van hem los te draaien wanneer het uitkomt.
 
 ## Eenheidsliteralen werken niet overal
 
@@ -252,9 +301,11 @@ Dezelfde valkuil zit in elke `modus` op een regiokaart: daar verbreedt hij de re
 
 ## `max` en `min` geven op een lege groep geen null
 
-Een groepsaggregatie over een partitie levert voor een groep zonder waarden geen null op maar het uiterste van het waardetype: `max` geeft de kleinste float32, `min` de grootste. Gemeten op 2026-09-02, GeoDms20.17.0.m: `min_jongste_waar_gem_bestaat` kwam uit op -3,4028235e+38.
+Een groepsaggregatie over een partitie levert voor een groep zonder waarden geen null op maar het uiterste van het waardetype: `max` geeft de kleinste float32, `min` de grootste. Gemeten op 2026-09-02, GeoDms20.17.0.m: `min_jongste_waar_gem_bestaat` kwam uit op -3,4028235e+38. Een aggregatie over het hele domein naar een parameter doet hetzelfde: `min` over pakketten die allemaal null zijn gaf op 2026-11-09 (GeoDms20.23.1.m) 3,4028235e+38, en `MakeDefined` eromheen helpt dan niet, want de waarde is niet null. Zo zou `MaxWoningDichtheid_T/MinimumKernrand` voor meergezins, dat geen rijpakket heeft, een ondergrens van 3,4e+38 woningen per hectare hebben gekregen; de guard daar is `AantalRijOP > 0` (#847).
 
 Dat is stil en het propageert. `zichtjaar - max(...)` wordt dan geen null maar 3,4e+38, en een toets als `leeftijd < drempel` geeft daar gewoon FALSE, dus in een wegzeeftoets valt het niet op. Wie later op datzelfde item rekent krijgt wel onzin. `sum` heeft dit niet: die geeft nul op een lege groep, wat zijn eigen valkuil is.
+
+Bij een relatie of een ander geheel getal zonder teken is het kleinste uiterste 0, en dat is een geldig volgnummer. `max(Per_AdminDomain_rel, AdminDomain/AllocDomain_rel)` gaf in `GroeiplafondKern/Woonkern_rel` voor elk blok zonder woonkernvlak kern 0 in plaats van leeg: 0 nulls op 9,1 miljoen blokken (GeoDms20.28.0.m, 2026-12-02). `IsDefined` vangt dat niet, en alles wat zo'n blok via die relatie optelt, komt bij het eerste element terecht. Zet de aggregatie achter een telling van de gedefinieerde waarden: `sum(uint32(IsDefined(x)), rel) > 0 ? max(x, rel) : (0/0)[Eenheid]` (#929).
 
 De reparatie is een expliciete guard op het aantal bijdragende rijen, en die moet dimensieloos zijn omdat de waarde zelf een metriek kan dragen:
 
@@ -271,7 +322,7 @@ Een tweede reden om zo'n omzetting met een zelftoets te doen. Een gewogen gemidd
 
 Een fractie uit een schijfsom heeft vaak een teller uit de modelkaart en een noemer uit een statische dekking. Reikt de modelkaart verder dan die dekking, dan is de teller daar groter dan nul terwijl de noemer op zijn ondergrens tegen deling door nul staat, en de breuk schiet zonder melding boven 1 uit. LGN dekt niet de hele modelkaart: in de grensstrook gaf 67,5 m2 water buiten de dekking op een cel een waterfractie van 1080, en 43 procent van het 100m-grid en 46 procent van het 25m-grid heeft geen gedekte cel binnen de schijfstraal, dus daar slaat een fractie van een cel meteen door.
 
-Maskeer de teller met hetzelfde masker als waaruit de noemer is opgebouwd, zodat beide over dezelfde cellen sommeren. In RSopen is dat `IsGedekt` uit `SourceData/Grondgebruik/LGN.dms`; `Templates/Suitabilities/Groenfracties_T.dms` is het voorbeeld (#702), en de NDVI-schijven en de BBG-buurtaandelen deden het al zo. De noemer laten meegroeien met wat het model buiten de dekking legt is het alternatief, maar dat zet basisjaar en zichtjaar op verschillende noemers. Elke nieuwe schijfvariabele met een statische noemer heeft dezelfde maskering nodig, en een `IntegrityCheck = "all(this <= 1.001f)"` op de fractie vangt het. Zoek de oorzaak van zo'n uitschieter niet bij de grootste ingreep: de verdenking lag eerst bij de kustingrepen, maar LGN dekt de zoute wateren gewoon en het zat in enkele hectaren in de grensstrook.
+Maskeer de teller met hetzelfde masker als waaruit de noemer is opgebouwd, zodat beide over dezelfde cellen sommeren. In RSopen is dat `IsGedekt` uit `BaseData/Grondgebruik/LGN.dms`; `Templates/Suitabilities/Groenfracties_T.dms` is het voorbeeld (#702), en de NDVI-schijven en de BBG-buurtaandelen deden het al zo. De noemer laten meegroeien met wat het model buiten de dekking legt is het alternatief, maar dat zet basisjaar en zichtjaar op verschillende noemers. Elke nieuwe schijfvariabele met een statische noemer heeft dezelfde maskering nodig, en een `IntegrityCheck = "all(this <= 1.001f)"` op de fractie vangt het. Zoek de oorzaak van zo'n uitschieter niet bij de grootste ingreep: de verdenking lag eerst bij de kustingrepen, maar LGN dekt de zoute wateren gewoon en het zat in enkele hectaren in de grensstrook.
 
 ## Een numerieke cast op tekst kapt af zonder te klagen
 
@@ -320,7 +371,7 @@ Beslis dus voor je een ondergrens zet wat een lege invoer betekent, en schrijf d
 
 `Classify(x, ClassBreaks)` geeft null voor elke waarde onder de laagste klassegrens, en een klassegrens die zelf `null_f` is slaat hij over. Dat is de rekenkundige helft van hierboven in een andere gedaante: `combine_data` is rekenkundig, dus een null op een van de assen maakt de hele combinatie-index null en de `rjoin` erachter geeft niets terug. Op de kaart is dat een witte cel, en die leest als een lage waarde in plaats van als een ontbrekende. Zo verloor de SOMERS-emissiekaart bij #619 percelen, en verschillend per variant: alleen de variant die de gemeten drooglegging uit de peilvakken leest kwam onder de natste grens uit, de varianten met een constante niet, zodat elk vernattingseffect een verschil van twee sommen over een ander areaal was.
 
-Klem een gemeten invoer op `min(ClassBreaks)` voordat hij de `Classify` in gaat, met een `IsDefined`-guard zodat een echt ontbrekende waarde null blijft, en geef de laagste klasse een numerieke ondergrens in plaats van `null_f`; zo staat het sinds #619 in `SourceData/Landbouw/SOMERS.dms`. Vergelijk bij een variantvergelijking eerst het gedekte areaal per variant en pas daarna de totalen. Niet-oplopende ClassBreaks zijn geen bug: `Classify` bouwt dan zelf een gesorteerde index.
+Begrens een gemeten invoer op `min(ClassBreaks)` voordat hij de `Classify` in gaat, met een `IsDefined`-guard zodat een echt ontbrekende waarde null blijft, en geef de laagste klasse een numerieke ondergrens in plaats van `null_f`; zo staat het sinds #619 in `SourceData/Landbouw/SOMERS.dms`. Vergelijk bij een variantvergelijking eerst het gedekte areaal per variant en pas daarna de totalen. Niet-oplopende ClassBreaks zijn geen bug: `Classify` bouwt dan zelf een gesorteerde index.
 
 ### Een vergelijking omdraaien klapt de betekenis van null om
 
@@ -328,7 +379,7 @@ Omdat `null < x` en `null > x` allebei FALSE geven, betekent een null in een weg
 
 Zo ging het bij #723, dat de dieptetoets van de zeef omdraaide naar een voldoettoets per bouwwijze. Op de 20.864 ha binnen de gevaarzone waar de LIWO-kaarten geen waarde geven viel daarna elke bouwwijze af en sloot de zeef alle woningbouw uit, terwijl de kostenkant diezelfde cellen met een `MakeDefined` op nul meter bleef lezen. Exitcode 0, geen waarschuwing, en het stond ruim een week in een oplevering. Gerepareerd in #734 met een `MakeDefined` in het sjabloon zelf, zodat de afspraak op een plek staat.
 
-Draai je een vergelijking om, stel dan expliciet vast wat er op een null hoort te gebeuren, en schrijf dat als `MakeDefined` of als een aparte `IsNull`-tak op. Twee dingen om te weten bij het beoordelen hoe ver zo'n fout reikt. Een toets die op een null voor elke variant faalt is onafhankelijk van de maskers en de drempels eromheen, dus latere wijzigingen daaraan veranderen de uitkomst niet en de fout reikt terug tot de commit die de vergelijking omdraaide. En de nullen zitten zelden waar je ze zoekt: hier kwamen ze niet uit de brondata maar uit een plausibiliteitsklem die onzinwaarden op null zet.
+Draai je een vergelijking om, stel dan expliciet vast wat er op een null hoort te gebeuren, en schrijf dat als `MakeDefined` of als een aparte `IsNull`-tak op. Twee dingen om te weten bij het beoordelen hoe ver zo'n fout reikt. Een toets die op een null voor elke variant faalt is onafhankelijk van de maskers en de drempels eromheen, dus latere wijzigingen daaraan veranderen de uitkomst niet en de fout reikt terug tot de commit die de vergelijking omdraaide. En de nullen zitten zelden waar je ze zoekt: hier kwamen ze niet uit de brondata maar uit een plausibiliteitsgrens die onzinwaarden op null zet.
 
 ### Op een Bool doet MakeDefined niets
 
@@ -530,7 +581,7 @@ De snelste toets is een grep op de Aggr3-waarde in de twee klassentabellen: `Agr
 
 ## Een uitgeschakelde sector breekt een naamexpansie
 
-De sectorlijst in `ModelParameters/SectorAllocRegio/Elements/Text` bepaalt welke sectoren meedoen. Staat een sector uitgecommentarieerd, dan bestaan zijn afgeleide namen niet: geen `LU_ModelType/V/Verblijfsrecreatie_Totaal`, geen `Subsector/v/Verblijfsrecreatie_Totaal`. Elke `=`-expansie die zo'n naam uit een sectornaam opbouwt valt dan om op Unknown identifier.
+De sectorlijst in `ModelParameters/SectorAllocRegioTabel/Elements/Text` bepaalt welke sectoren meedoen. Staat een sector uitgecommentarieerd, dan bestaan zijn afgeleide namen niet: geen `LU_ModelType/V/Verblijfsrecreatie_Totaal`, geen `Subsector/v/Verblijfsrecreatie_Totaal`. Elke `=`-expansie die zo'n naam uit een sectornaam opbouwt valt dan om op Unknown identifier.
 
 Het model vangt dat af met een schakelaar per sector, `Uq_Sectors/Has<Sector>Sector`, in de vorm
 
@@ -657,7 +708,7 @@ arg2 of type DataItem<string>
 
 Deze variant faalt luid en niet stil, dus hij is minder venijnig dan de som hierboven. Wat hem duur maakt is WAAR hij faalt: een `ExplicitSuppliers` hangt aan een schrijfstap, en die draai je zelden als je aan de leeskant werkt. Op 2026-09-09 stond hij in `WriteVariantData/per_Variant_T/Impl/Veenbouwstenen` en viel `Generate_Run2` daardoor voor elke variant om, na drie seconden en zonder een enkele opbrengstentif. De wijziging die hem veroorzaakte was getoetst met twaalf leesitems over vier varianten, allemaal exit 0.
 
-Twee regels die dit afvangen. Bouw een variantvlag in zo'n property niet op uit `V/`+naam maar lees hem langs `[Variant_rel]`, in een gewone parameter naast de property; dan staat er geen pad meer in de tekstexpressie. En draai na een wijziging aan een variantvlag altijd `CommitChecks/MaakVariantData1` en `MaakVariantData2`: dat kost een paar minuten en raakt de schrijfkant, die geen enkel leesitem aanraakt.
+Twee regels die dit afvangen. Bouw een variantvlag in zo'n property niet op uit `V/`+naam maar lees hem langs `[Variant_rel]`, in een gewone parameter naast de property; dan staat er geen pad meer in de tekstexpressie. En draai na een wijziging aan een variantvlag altijd `CommitChecks/MakeVariantData1` en `MakeVariantData2`: dat kost een paar minuten en raakt de schrijfkant, die geen enkel leesitem aanraakt.
 
 ## De pijl volgt een alias-unit tot de onderliggende unit
 
@@ -696,6 +747,12 @@ Gemeten op 2026-10-08, GeoDms20.20.0.m, in pbl-nl/model-RS-PlanCapaciteit (`Sour
 Een `GFS_TEMPLATE` voor GDAL moet zijn klasse noemen naar het GML-element van de objecten: `<Name>BuildingPart</Name>` bij `<ElementPath>BuildingPart</ElementPath>`. Onder een andere naam meldt `ogrinfo -so` een Feature Count van 0, terwijl `ogrinfo -al` de objecten wel toont; GeoDMS neemt die telling over en schrijft een lege store, met exit 0 en zonder `[W]`. Verder: niets voor het hoofdelement van de gfs, ook geen commentaar; en het pad naar de gfs niet met `expand(.)` in een `GDAL_Options` onder de storage zetten, want dat geeft een recursie zodra GDAL de laag leest. Zet het pad in een parameter buiten de unit.
 
 Gemeten op 2026-10-08, GeoDms20.20.0.m, op de pandlaag van de BRK Kadastrale Kaart (`SourceData/Kadaster` in pbl-nl/model-RS-PlanCapaciteit): twaalf minuten lezen voor een store zonder panden.
+
+## `dyna_point` telt door over aansluitende segmenten
+
+`dyna_point(punt, volgend_punt, interval)` begint niet per segment opnieuw. Sluit een segment aan op het vorige, dan loopt de afstand door, en alleen na een sprong komt er een punt op het begin. Een kort segment kan daardoor geen enkel punt krijgen. Gemeten op 2026-11-04 met GeoDms20.23.1.m in een mini-configuratie met interval 25: de aansluitende segmenten 0-5, 5-29, 29-54, 54-80 en 80-90 gaven punten op 0, 25, 50 en 75 en geen op het laatste segment, het losse segment 1000-1060 gaf 1000, 1010, 1035 en 1060, en het losse segment 2000-2010 alleen 2000.
+
+Reken dus nooit per segment op een aantal punten. Op het NWB, met een mediaan segment van 5 m, gaf een gewicht van segmentlengte gedeeld door `pcount(punt/sequence_rel)` stil te weinig weglengte: 20.768 km in de kaartsom tegen 26.080 km over de wegvakken, want een segment zonder punt verliest zijn lengte. Elk punt even zwaar laten wegen per wegvak klopt wel, omdat de punten gelijkmatig langs de weg liggen. Toets zo'n gewicht door de punten per cel op te tellen en die som naast de weglengte te leggen.
 
 ## Een fss-tabel van een oudere GeoDMS leest polygonen als ruis
 

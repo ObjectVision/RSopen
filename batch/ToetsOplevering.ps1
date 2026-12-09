@@ -13,17 +13,26 @@
 
     Elke toets meldt PASS, FAIL of GEEN DATA. GEEN DATA is nadrukkelijk geen PASS.
 
+    De GeoDmsRun-stappen van trap C lopen via Invoke-GeoDmsRun (Waakhond.ps1): ze wachten op een plek in de
+    gedeelde rij van zware runs, met -RijSoort, -RijPiekGB en -RijMap zoals bij RunIndicatoren.ps1. Een
+    waakhond stopt een stap die -WaakhondMinuten lang niets doet (standaard 15; 0 zet hem uit), en een
+    geheugenrem een stap die meer dan 25 procent boven -RijPiekGB komt of die het verst boven zijn claim zit
+    als de machine boven 540 GB commit komt (zie Waakhond.ps1). Zo'n stap telt als FAIL, met de reden erbij.
+
 .EXAMPLE
-    .\ToetsOplevering.ps1 -LocalData C:\LocalData\RSopen_NL2120_productie -Varianten BAU,BAU2
+    .\ToetsOplevering.ps1 -Varianten BAU,BAU2
 
 .EXAMPLE
     .\ToetsOplevering.ps1 -TrapC -Varianten NbSGenuanceerd
 #>
 [CmdletBinding()]
 param(
-    [string]   $LocalData  = 'C:\LocalData\RSopen_NL2120_productie',
-    [string]   $Cfg        = 'C:\ProjDir\RSopen_NL2120_productie\cfg\main.dms',
-    [string]   $Exe        = 'C:\Program Files\ObjectVision\GeoDms20.23.1.m\GeoDmsRun.exe',
+    # Standaard de LocalData en de configuratie van de werkkopie waarin dit script staat, net als bij
+    # RunAllocatie.ps1. Trap A en B lezen alleen, dus daar mag -LocalData elke map zijn; met -TrapC rekent
+    # GeoDMS in zijn eigen map, en een andere -LocalData laat het script dan stoppen (ObjectVision/RSopen#911).
+    [string]   $LocalData  = '',
+    [string]   $Cfg        = (Join-Path (Split-Path $PSScriptRoot -Parent) 'cfg\main.dms'),
+    [string]   $Exe        = 'C:\Program Files\ObjectVision\GeoDms20.31.0.m\GeoDmsRun.exe',
     [string]   $Scenario   = 'WLO_hoog',
     [string[]] $Varianten  = @('BAU','BAU2'),
     [string[]] $Zichtjaren = @(),
@@ -32,10 +41,20 @@ param(
     # te ontmaskeren. Vorm: 'yyyy-MM-dd HH:mm'.
     [string]   $RunGestartOp = '',
     [switch]   $TrapC,
-    [string]   $Rapport    = ''
+    [string]   $Rapport    = '',
+    [int]      $WaakhondMinuten = 15,
+    # ModelParameters/StudyArea uit de tekst, zoals in RunIndicatoren.ps1. Is hij niet te lezen, dan landelijk:
+    # liever onnodig wachten dan naast een andere landelijke run starten.
+    [ValidateSet('landelijk','regionaal')]
+    [string]   $RijSoort   = $(if ((Get-Content (Join-Path (Split-Path $Cfg -Parent) 'main\ModelParameters.dms') -Raw -ErrorAction SilentlyContinue) -match "(?m)^\s*parameter<String>\s+StudyArea\s*:=\s*'(?!Nederland')") { 'regionaal' } else { 'landelijk' }),
+    [double]   $RijPiekGB  = $(if ($RijSoort -eq 'landelijk') { 200 } else { 100 }),
+    [string]   $RijMap     = ''
 )
 
 $ErrorActionPreference = 'Continue'
+# Invoke-GeoDmsRun: de gedeelde rij en de waakhond voor de stappen van trap C.
+. (Join-Path $PSScriptRoot 'Waakhond.ps1')
+if (-not $LocalData) { $LocalData = Get-GeoDmsLocalData $Cfg }
 if (-not $Rapport) { $Rapport = Join-Path $LocalData 'toets_oplevering.md' }
 $vers = if ($RunGestartOp) { [datetime]::ParseExact($RunGestartOp, 'yyyy-MM-dd HH:mm', $null) } else { $null }
 
@@ -47,8 +66,8 @@ function Meld {
     Write-Host ("{0,-5} {1,-22} {2,-40} {3,-10} {4}" -f $Trap, $Casus, $Toets, $Oordeel, $Gemeten) -ForegroundColor $kleur
 }
 
-# Verwachte setgroottes per variant, uit de OP-tabel na #721 en het stedelijke vrijstaande pakket van #847.
-$OPSetGrootte = @{ 'BAU'=28; 'BAU2'=28; 'NbSGenuanceerder'=40; 'NbSGenuanceerd'=40 }
+# Verwachte setgroottes per variant, uit de OP-tabel na #721, het stedelijke vrijstaande pakket van #847 en SuperStedelijkPlus van #899.
+$OPSetGrootte = @{ 'BAU'=30; 'BAU2'=30; 'NbSGenuanceerder'=42; 'NbSGenuanceerd'=42; 'WBS'=42 }
 
 # De normen voor de controlewaarden van de tabellen Checks en ChecksBasisjaar staan sinds #833 in cfg/main/Diagnose.dms,
 # in de kolommen norm_onder en norm_boven, met de afweging bij de rij. Het harnas schrijft per casus en zichtjaar een csv
@@ -179,12 +198,12 @@ function TrapB([string]$variant, [string]$jaar) {
         # PASS of FAIL: er is geen norm voor. Ze staan hier omdat een dekkingsgraad die zonder deze
         # twee getallen wordt overgenomen een puntgetal suggereert dat het niet is.
         if ($v['aanbod_totaal'] -gt 0) {
-            $klemAandeel   = $v['aanbod_zonder_opgave'] / $v['aanbod']
+            $begrensdAandeel = $v['aanbod_zonder_opgave'] / $v['aanbod']
             $buitenAandeel = $v['aanbod_buiten_bbg'] / $v['aanbod_totaal']
             $dekking       = $v['gedekt'] / $v['opgave']
             $dekkingOngekl = [math]::Min($v['aanbod'], $v['opgave']) / $v['opgave']
-            Meld 'B' $casus "$j dekkingsgraad piekbui, bandbreedte" 'INFO' ("{0:P1} geklemd op blok, {1:P1} ongeklemd" -f $dekking, $dekkingOngekl) 'lees als bandbreedte'
-            Meld 'B' $casus "$j aanbod dat de dekking niet haalt" 'INFO' ("{0:P1} valt door de blokklemming, {1:P1} ligt buiten bebouwd gebied" -f $klemAandeel, $buitenAandeel) 'zie #720 en #741'
+            Meld 'B' $casus "$j dekkingsgraad piekbui, bandbreedte" 'INFO' ("{0:P1} begrensd op blok, {1:P1} onbegrensd" -f $dekking, $dekkingOngekl) 'lees als bandbreedte'
+            Meld 'B' $casus "$j aanbod dat de dekking niet haalt" 'INFO' ("{0:P1} valt door de blokbegrenzing, {1:P1} ligt buiten bebouwd gebied" -f $begrensdAandeel, $buitenAandeel) 'zie #720 en #741'
         }
     }
 
@@ -214,32 +233,33 @@ function TrapC([string]$variant, [string]$jaar) {
     $j = $jaar -replace '^Stand',''
     $env:DiagCasus = $casus
     $env:DiagJaar  = "'$j'"
-    $env:LocalDataProjDir = $LocalData
     $log = Join-Path $env:TEMP "toets_${casus}_$j.log"
     if (Test-Path $log) { Remove-Item -LiteralPath $log -Force }
 
-    & $Exe "/L$log" $Cfg '/Diagnose/GenerateAll' 2>&1 | Out-Null
-    $code = $LASTEXITCODE
+    $run  = Invoke-GeoDmsRun -Exe $Exe -Argumenten @("/L$log", $Cfg, '/Diagnose/GenerateAll') -Log $log -WaakhondMinuten $WaakhondMinuten `
+                -RijPiekGB $RijPiekGB -RijSoort $RijSoort -RijWat "ToetsOplevering GenerateAll $casus $j" -RijMap $RijMap
+    $code = $run.Code
     $errs = @(Select-String -Path $log -Pattern '\[E\]' -ErrorAction SilentlyContinue)
-    Meld 'C' $casus "$j diagnoseharnas gedraaid" $(if ($code -eq 0 -and $errs.Count -eq 0) {'PASS'} else {'FAIL'}) "exit $code, $($errs.Count) foutregels" 'exit 0, geen foutregels'
+    Meld 'C' $casus "$j diagnoseharnas gedraaid" $(if ($code -eq 0 -and $errs.Count -eq 0 -and -not $run.Reden) {'PASS'} else {'FAIL'}) "exit $code, $($errs.Count) foutregels$(if ($run.Reden) { ", $($run.Reden)" })" 'exit 0, geen foutregels'
 }
 
 function TrapCBasisjaar([string]$variant) {
     $casus = "${Scenario}_$variant"
     $env:DiagCasus = $casus
-    $env:LocalDataProjDir = $LocalData
     $log = Join-Path $env:TEMP "toets_${casus}_basisjaar.log"
     if (Test-Path $log) { Remove-Item -LiteralPath $log -Force }
 
-    & $Exe "/L$log" $Cfg '/Diagnose/GenerateBasisjaar' 2>&1 | Out-Null
-    $code = $LASTEXITCODE
+    $run  = Invoke-GeoDmsRun -Exe $Exe -Argumenten @("/L$log", $Cfg, '/Diagnose/GenerateBasisjaar') -Log $log -WaakhondMinuten $WaakhondMinuten `
+                -RijPiekGB $RijPiekGB -RijSoort $RijSoort -RijWat "ToetsOplevering GenerateBasisjaar $casus" -RijMap $RijMap
+    $code = $run.Code
     $errs = @(Select-String -Path $log -Pattern '\[E\]' -ErrorAction SilentlyContinue)
-    Meld 'C' $casus 'basisjaarcontroles gedraaid' $(if ($code -eq 0 -and $errs.Count -eq 0) {'PASS'} else {'FAIL'}) "exit $code, $($errs.Count) foutregels" 'exit 0, geen foutregels'
+    Meld 'C' $casus 'basisjaarcontroles gedraaid' $(if ($code -eq 0 -and $errs.Count -eq 0 -and -not $run.Reden) {'PASS'} else {'FAIL'}) "exit $code, $($errs.Count) foutregels$(if ($run.Reden) { ", $($run.Reden)" })" 'exit 0, geen foutregels'
 }
 
 # ----------------------------------------------------------------------------------- uitvoeren
 Write-Host ""
 Write-Host "LocalData : $LocalData"
+if ($TrapC) { Test-LocalData $Cfg $LocalData }
 Write-Host "varianten : $($Varianten -join ', ')"
 if ($vers) { Write-Host "vers vanaf: $($vers.ToString('yyyy-MM-dd HH:mm'))" } else { Write-Host "vers vanaf: niet gezet, verouderde uitdraaien worden NIET ontmaskerd" -ForegroundColor Yellow }
 Write-Host ""
