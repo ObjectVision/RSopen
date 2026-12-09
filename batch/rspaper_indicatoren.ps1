@@ -17,7 +17,7 @@ param(
     [string]   $Cfg       = 'C:\ProjDir\RSopen_RSpaper\cfg\main.dms',
     [string]   $LogDir    = 'C:\ProjDir\RSopen_RSpaper\batch\log\indicatoren'
 )
-$exe    = 'C:\Program Files\ObjectVision\GeoDms20.20.0.m\GeoDmsRun.exe'
+$exe    = 'C:\Program Files\ObjectVision\GeoDms20.31.0.m\GeoDmsRun.exe'
 $cfg    = $Cfg
 $logdir = $LogDir
 New-Item -ItemType Directory -Force -Path $logdir | Out-Null

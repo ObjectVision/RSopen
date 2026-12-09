@@ -3,7 +3,7 @@ param(
     [string[]] $Items,
     [string]   $Tag = 'check'
 )
-$exe = 'C:\Program Files\ObjectVision\GeoDms20.20.0.m\GeoDmsRun.exe'
+$exe = 'C:\Program Files\ObjectVision\GeoDms20.31.0.m\GeoDmsRun.exe'
 $cfg = 'C:\ProjDir\RSopen_RSpaper\cfg\main.dms'
 $logdir = 'C:\ProjDir\RSopen_RSpaper\batch\log\rspaper'
 New-Item -ItemType Directory -Force -Path $logdir | Out-Null
