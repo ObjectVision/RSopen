@@ -425,10 +425,15 @@ Template Zichtjaar_T
 			container Regionaal
 			{
 				attribute<MW> Evenredig (RegioUnitSub) := = '((Nationaal/DitScenario/Zichtjaar/OpLandOfBinnenwater[id])[MW] * const(1[float32] / #RegioUnitSub[float32], RegioUnitSub))[MW]';
-				attribute<MW> Ruimte    (RegioUnitSub) := = '((Nationaal/DitScenario/Zichtjaar/OpLandOfBinnenwater[id])[MW]
-				                                          * (sum_uint32(ThisVariant/Zeef/'+Zichtjaar_name+'/SectorxSubsectoren/Wind/Totaal/IsBeschikbaar, RegioUnitSub/Per_CompactedAdminDomain)[float32]
-				                                              / sum(sum_uint32(ThisVariant/Zeef/'+Zichtjaar_name+'/SectorxSubsectoren/Wind/Totaal/IsBeschikbaar, RegioUnitSub/Per_CompactedAdminDomain)[float32])))[MW]';
+				attribute<MW> Ruimte    (RegioUnitSub) := = '((Nationaal/DitScenario/Zichtjaar/OpLandOfBinnenwater[id])[MW] * (NrBeschikbaar[float32] / NrBeschikbaar_Landelijk))[MW]';
 				attribute<MW> Vraag     (RegioUnitSub) := = '((Nationaal/DitScenario/Zichtjaar/OpLandOfBinnenwater[id])[MW] * (sum(/BaseData/StartState/VBOs_ModelJaar, RegioUnitSub/Per_AdminDomain)[float32] / sum(sum(/BaseData/StartState/VBOs_ModelJaar, RegioUnitSub/Per_AdminDomain)[float32])[float32]))[MW]';
+				
+				attribute<UInt32>  NrBeschikbaar                  (RegioUnitSub) := = 'sum_uint32(ThisVariant/Zeef/'+Zichtjaar_name+'/SectorxSubsectoren/Wind/Totaal/IsBeschikbaar, RegioUnitSub/Per_CompactedAdminDomain)', Descr = "Het aantal cellen in de regio dat voor wind beschikbaar is: de teller van de verdeling Ruimte.";
+				parameter<UInt32>  NrBeschikbaar_Studiegebied                    := sum(NrBeschikbaar), Descr = "Het aantal cellen dat voor wind beschikbaar is in alle regio's samen, dus binnen het studiegebied. In een landelijke run is dit de waarde die ModelParameters/Wind/LandelijkBeschikbaar nodig heeft (#948).";
+				parameter<UInt32>  NrBeschikbaar_LandelijkeMeting                := /ModelParameters/Wind/LandelijkBeschikbaar/NrBeschikbaar[rlookup(lowercase(Variant_name + '_' + AllocRegio_name + '_' + Zichtjaar_name), lowercase(/ModelParameters/Wind/LandelijkBeschikbaar/name))]
+				, IntegrityCheck = "This > 0u"
+				, Descr = "De landelijke meting voor deze variant, indeling en dit zichtjaar uit ModelParameters/Wind/LandelijkBeschikbaar, gelezen in een run die niet heel Nederland beslaat. Ontbreekt hij of staat er 0, dan faalt de IntegrityCheck, want het studiegebied zou de hele landelijke claim krijgen (#948).";
+				parameter<Float32> NrBeschikbaar_Landelijk                       := = lowercase(/ModelParameters/StudyArea) == lowercase('Nederland') ? 'sum(NrBeschikbaar[float32])' : 'NrBeschikbaar_LandelijkeMeting[float32]', Descr = "De noemer van Ruimte: het aantal beschikbare cellen van heel Nederland. In een landelijke run de som over alle regio's, in een andere run de landelijke meting, zodat een regio het deel van de landelijke claim krijgt dat bij zijn cellen hoort en niet de hele claim (#948).";
 			}
 			
 			attribute<MW>     Totaal0                (RegioUnit) := = 'recollect_by_cond(RegioUnitSub_Condition, Regionaal/'+Variant+')';
@@ -456,14 +461,7 @@ Template Zichtjaar_T
 				attribute<MW>        Vermogen_BuitenStand := /SourceData/Energie/Wind/Veldsituatie/punten/IsBuitenStand && IsInStudyArea ? convert(/SourceData/Energie/Wind/Veldsituatie/punten/Vermogen[Units/kW], MW) : 0[MW], Descr = "Het vermogen van de turbine als hij buiten de stand van het basisjaar staat (IsBuitenStand) en in het studiegebied, anders 0; zonder die tweede voorwaarde trekt een regio die over de rand van het studiegebied loopt de turbines aan de overkant af.";
 			}
 
-			attribute<MW>     Totaal                 (RegioUnit) := =lowercase(ModelParameters/StudyArea) != lowercase('Friesland') ? 'Totaal0 - BestaandBuitenStand' : 'Totaal_Friesland - BestaandBuitenStand'
-			, Descr = "De windclaim per regio: het aandeel in het nationale vermogen, met studiegebied Friesland de vaste claim van Totaal_Friesland, min het bestaande vermogen buiten de stand (BestaandBuitenStand), zodat de allocatie dat vermogen niet nog eens op land zet.";
-			
-			attribute<MW>     Totaal_Friesland       (RegioUnit) := ='switch(
-			                                                         case(lowercase(ModelParameters/StudyArea) == lowercase(''Friesland'') && id(RegioUnit) == RegioUnit/v/Friesland, ModelParameters/Wind/Vermogen_Friesland_'+Zichtjaar_name+')
-			                                                        ,case(lowercase(ModelParameters/StudyArea) == lowercase(''Friesland''), 0[MW])
-			                                                        , Totaal0
-			                                                        )';
+			attribute<MW>     Totaal                 (RegioUnit) := Totaal0 - BestaandBuitenStand, Descr = "De windclaim per regio: het aandeel in het nationale vermogen volgens VariantK/RegionaleVerdeling_Wind, min het bestaande vermogen buiten de stand (BestaandBuitenStand), zodat de allocatie dat niet nog eens op land zet. In een provinciale run is de noemer van Ruimte landelijk (#948).";
 		}
 		container             Wind                            := = /ModelParameters/SectorAllocRegio/Uq_Sectors/HasWindSector ? 'Wind_T()' : '/Templates/Leeg', Descr = "De windclaim, zie Wind_T. Leeg zonder windsector (pbl-nl/model-RSopen#53).";
 		
@@ -498,21 +496,18 @@ Template Zichtjaar_T
 				attribute<MW>  VermogenVoorOpwek (RegioUnitSub) := ((Nationaal/Zichtjaar/Src[id])[GWh] / Vollasturen)[MW]
 				, Descr = "Het vermogen dat de hele landelijke opwek van zon in dit zichtjaar zou vragen als hij in deze regio stond: de opwek gedeeld door Vollasturen. Elke verdeling hieronder neemt daar het aandeel van de regio van, dus samen halen de regio's de landelijke opwek als de zonnevelden op de gemiddelde capacity factor van hun regio liggen.";
 				attribute<MW> Evenredig (RegioUnitSub) := = '(VermogenVoorOpwek * const(1[float32] / #RegioUnitSub[float32], RegioUnitSub))[MW]';
-																attribute<MW> Ruimte    (RegioUnitSub) := = '(VermogenVoorOpwek * (Subsectoren/NrBeschikbaar[float32] / sum(Subsectoren/NrBeschikbaar[float32])))[MW]';
+				attribute<MW> Ruimte    (RegioUnitSub) := = '(VermogenVoorOpwek * (Subsectoren/NrBeschikbaar[float32] / NrBeschikbaar_Landelijk))[MW]';
 																attribute<MW> Vraag     (RegioUnitSub) := = '(VermogenVoorOpwek * (sum(/BaseData/StartState/VBOs_ModelJaar, RegioUnitSub/per_AdminDomain)[float32]
 																                                          / sum(sum(/BaseData/StartState/VBOs_ModelJaar, RegioUnitSub/per_AdminDomain)[float32])[float32]))[MW]';
+				
+				parameter<UInt32>  NrBeschikbaar_Studiegebied     := sum(Subsectoren/NrBeschikbaar), Descr = "Het aantal cellen dat voor zon beschikbaar is in alle regio's samen, dus binnen het studiegebied. In een landelijke run is dit de waarde die ModelParameters/Zon/LandelijkBeschikbaar nodig heeft (#948).";
+				parameter<UInt32>  NrBeschikbaar_LandelijkeMeting := /ModelParameters/Zon/LandelijkBeschikbaar/NrBeschikbaar[rlookup(lowercase(Variant_name + '_' + AllocRegio_name + '_' + Zichtjaar_name), lowercase(/ModelParameters/Zon/LandelijkBeschikbaar/name))]
+				, IntegrityCheck = "This > 0u"
+				, Descr = "De landelijke meting voor deze variant, indeling en dit zichtjaar uit ModelParameters/Zon/LandelijkBeschikbaar, gelezen in een run die niet heel Nederland beslaat. Ontbreekt hij of staat er 0, dan faalt de IntegrityCheck, want het studiegebied zou de hele landelijke claim krijgen (#948).";
+				parameter<Float32> NrBeschikbaar_Landelijk        := = lowercase(/ModelParameters/StudyArea) == lowercase('Nederland') ? 'sum(Subsectoren/NrBeschikbaar[float32])' : 'NrBeschikbaar_LandelijkeMeting[float32]', Descr = "De noemer van Ruimte: het aantal beschikbare cellen van heel Nederland. In een landelijke run de som over alle regio's, in een andere run de landelijke meting, zodat een regio het deel van de landelijke claim krijgt dat bij zijn cellen hoort en niet de hele claim (#948).";
 															}
 			
-			attribute<MW>     Totaal0                (RegioUnit) := ='recollect_by_cond(RegioUnitSub_Condition, Regionaal/'+Variant+')';
-			attribute<MW>     Totaal_Friesland       (RegioUnit) := ='switch(
-			                                                         case(ModelParameters/StudyArea == ''Friesland'' && id(RegioUnit) == RegioUnit/v/Friesland, ModelParameters/Zon/Vermogen_Friesland_'+Zichtjaar_name+')
-			                                                        ,case(ModelParameters/StudyArea == ''Noord_Holland'' && id(RegioUnit) == RegioUnit/v/Noord_Holland, ModelParameters/Zon/Vermogen_Noord_Holland_'+Zichtjaar_name+')
-			                                                        ,case(ModelParameters/StudyArea == ''Friesland'', 0[MW])
-			                                                        ,case(ModelParameters/StudyArea == ''Noord_Holland'', 0[MW])
-			                                                        , Totaal0
-			                                                        )';
-			
-			attribute<MW>     Totaal                 (RegioUnit) := =ModelParameters/StudyArea != 'Friesland' ? 'Totaal0' : 'Totaal_Friesland';
+			attribute<MW>     Totaal                 (RegioUnit) := ='recollect_by_cond(RegioUnitSub_Condition, Regionaal/'+Variant+')', Descr = "De zonclaim per regio in MW volgens de verdeling van VariantK/RegionaleVerdeling_Zon. In een run voor een provincie krijgt een regio het deel van de landelijke claim dat bij zijn beschikbare cellen hoort (Regionaal/NrBeschikbaar_Landelijk, #948).";
 
 			container Subsectoren
 			: Descr = "De verdeling van de zonclaim van de regio over de subsectoren van zon (#942). Elke subsector houdt zijn bestaande parken uit het basisjaar, en de groei daarboven gaat naar het aandeel van de subsector in
