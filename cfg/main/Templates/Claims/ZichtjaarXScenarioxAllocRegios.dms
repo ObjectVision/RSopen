@@ -436,9 +436,25 @@ Template Zichtjaar_T
 			attribute<MW>     BestaandBuitenStand    (RegioUnit) := = /ModelParameters/Wind/Veldsituatie_Jaar != '2025' ? 'const(0[MW], RegioUnit)'
 			                                                       : lowercase(AllocRegio_name) == lowercase('Provincie') ? '/SourceData/Energie/Wind/Veldsituatie/Vermogen_BuitenStand'
 			                                                       : lowercase(AllocRegio_name) == lowercase('NL') ? 'const(sum(/SourceData/Energie/Wind/Veldsituatie/Vermogen_BuitenStand), RegioUnit)'
-			                                                       : 'const(0[MW], RegioUnit)'
-			, IntegrityCheck = "!any(lowercase(SectorAllocRegio/Sector_name) == lowercase('Wind') && lowercase(SectorAllocRegio/AllocRegio_name) == lowercase(AllocRegio_name)) || lowercase(AllocRegio_name) == lowercase('Provincie') || lowercase(AllocRegio_name) == lowercase('NL')"
-			, Descr = "Het bestaande windvermogen van de regio buiten de stand van het basisjaar (Vermogen_BuitenStand), op de indelingen Provincie en NL en met veldsituatie 2025; elders 0, en de controle faalt als wind op een andere indeling alloceert.";
+			                                                       : 'sum(Turbine/Vermogen_BuitenStand, Turbine/Regio_rel)'
+			, Descr = "Het bestaande windvermogen van de regio buiten de stand van het basisjaar, met veldsituatie 2025: op Provincie en NL uit Vermogen_BuitenStand, dus naar de provincie van het register van Windstats, en op een andere indeling, zoals de energieregio's van Space for Energy, naar Turbine/Regio_rel.";
+
+			unit<UInt32> Turbine := /SourceData/Energie/Wind/Veldsituatie/punten
+			, Descr = "De turbines van de veldsituatie met hun regio in deze indeling, voor BestaandBuitenStand op een andere indeling dan Provincie en NL."
+			{
+				unit<UInt32>         Hoekpunt             := sequence2points(RegioUnit/geometry), Descr = "De hoekpunten van de regiogrenzen, met hun regio in Sequence_rel.";
+				unit<UInt32>         Grenspunt            := unique(Hoekpunt/point)
+				, Descr = "De hoekpunten zonder dubbelen, want connect eist unieke punten; een punt op de grens van twee regio's hoort bij de eerste."
+				{
+					attribute<RegioUnit> Regio_rel := Hoekpunt/Sequence_rel[rlookup(Values, Hoekpunt/point)];
+				}
+				attribute<RegioUnit> Regio_direct         := point_in_polygon(/SourceData/Energie/Wind/Veldsituatie/punten/geometry, RegioUnit/geometry);
+				attribute<RegioUnit> Regio_rel            := MakeDefined(Regio_direct, Grenspunt/Regio_rel[connect(Grenspunt/Values, /SourceData/Energie/Wind/Veldsituatie/punten/geometry)])
+				, IntegrityCheck = "all(IsDefined(this))"
+				, Descr = "De regio waarin de turbine staat; een turbine in het water of op een dijk buiten elke regio, zoals in het IJsselmeer, krijgt de regio met het dichtstbijzijnde hoekpunt van de grens, want niet elke indeling dekt het water.";
+				attribute<Bool>      IsInStudyArea        := IsDefined(rlookup(/SourceData/Energie/Wind/Veldsituatie/punten/Provincie_rel, /SourceData/RegioIndelingen/Provincie/StudyArea/org_rel)), Descr = "De provincie van de turbine volgens het register van Windstats ligt in het studiegebied, zoals Vermogen_BuitenStand per provincie alleen die provincies meetelt.";
+				attribute<MW>        Vermogen_BuitenStand := /SourceData/Energie/Wind/Veldsituatie/punten/IsBuitenStand && IsInStudyArea ? convert(/SourceData/Energie/Wind/Veldsituatie/punten/Vermogen[Units/kW], MW) : 0[MW], Descr = "Het vermogen van de turbine als hij buiten de stand van het basisjaar staat (IsBuitenStand) en in het studiegebied, anders 0; zonder die tweede voorwaarde trekt een regio die over de rand van het studiegebied loopt de turbines aan de overkant af.";
+			}
 
 			attribute<MW>     Totaal                 (RegioUnit) := =lowercase(ModelParameters/StudyArea) != lowercase('Friesland') ? 'Totaal0 - BestaandBuitenStand' : 'Totaal_Friesland - BestaandBuitenStand'
 			, Descr = "De windclaim per regio: het aandeel in het nationale vermogen, met studiegebied Friesland de vaste claim van Totaal_Friesland, min het bestaande vermogen buiten de stand (BestaandBuitenStand), zodat de allocatie dat vermogen niet nog eens op land zet.";
