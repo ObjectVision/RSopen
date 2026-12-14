@@ -35,29 +35,36 @@ Template PerSectorxSubsector_T
 
 	parameter<Bool>    IsKantoorVerdikking                  := lowercase(Sector/xSubsector/Sector_name[id]) == lowercase('Werken') && lowercase(Sector/xSubsector/Subsector_name[id]) == lowercase('Zak_dienstverlening'), Descr = "Geldt de potentieelondergrens van #668 voor deze subsector? Alleen zakelijke dienstverlening.";
 	parameter<Bool>    IsOverheidVerdikking                 := lowercase(Sector/xSubsector/Sector_name[id]) == lowercase('Werken') && lowercase(Sector/xSubsector/Subsector_name[id]) == lowercase('Overheid_kw_diensten'), Descr = "Geldt de potentieelondergrens voor overheid en kwartaire diensten? Alleen die subsector.";
-	parameter<Bool>    HeeftVerdikkingsondergrens           := IsKantoorVerdikking || IsOverheidVerdikking, Descr = "Krijgt deze subsector uberhaupt een ondergrens? Bepaalt of PotentieelMetOndergrens de max_elem doet; zonder ondergrens blijft dat het kale potentieel.";
+	parameter<Bool>    HeeftVerdikkingsondergrens           := IsKantoorVerdikking || IsOverheidVerdikking || IsZon, Descr = "Krijgt deze subsector uberhaupt een ondergrens? Bepaalt of PotentieelMetOndergrens de max_elem doet; zonder ondergrens blijft dat het kale potentieel. Voor zon is de ondergrens het bestaande vermogen in de cel (#940).";
 	parameter<Bool>    IsWaterberging                       := lowercase(Sector/xSubsector/Sector_name[id]) == lowercase('Waterberging');
+	parameter<Bool>    IsZon                                := lowercase(Sector/xSubsector/Sector_name[id]) == lowercase('Zon');
 
 	attribute<ValUnit> Potentieel    (CompactedAdminDomain) := = IsWaterberging
 	                                                           ? 'value(collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, MakeDefined((/BaseData/Suitabilities/Waterberging/Diepte * AdminDomain/NrMeter2PerCell)[float32], 0f)), ValUnit)'
+	                                                           : IsZon
+	                                                           ? 'Density/PerZichtjaar/'+Zichtjaar_name+'/SectorxSubsectoren/'+Sector/xSubsector/name[id]+'/Zichtjaar[CompactedAdminDomain/CompactedAllocDomain_rel] * AdminDomain/NrHaPerCell * collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, /BaseData/Zonneladder/Bedekkingsgraad)'
 	                                                           : 'Density/PerZichtjaar/'+Zichtjaar_name+'/SectorxSubsectoren/'+Sector/xSubsector/name[id]+'/Zichtjaar[CompactedAdminDomain/CompactedAllocDomain_rel] * AdminDomain/NrHaPerCell'
 	, Descr = "Het potentieel van de cel, in de eenheid van de stand. Voor wonen en werken is dat de dichtheid van de hectare waarin de cel ligt, maal zijn oppervlak van 0,0625 hectare: die dichtheid is
 				een omgevingsgemiddelde op het schattingsgrid van 100 meter en wordt hier uitgesmeerd, en dat is de richting die mag. Voor waterberging is het de bergbare waterschijf van de cel zelf maal
 				625 m2, dus m3 per cel (#770); een hectaregemiddelde zou een toegelaten cel niet zijn eigen volume geven maar dat van zijn buren, inclusief de cellen die de zeef er per cel uithaalt,
-				waardoor de bergingsboekhouding per cluster niet op de kaart sluit. Cellen zonder schijf tellen nul. De eenheid moet meekomen: de allocatie zeeft met nth_element_weighted, en dat eist dat
+				waardoor de bergingsboekhouding per cluster niet op de kaart sluit. Cellen zonder schijf tellen nul. Voor zon is het het vermogen per hectare paneel maal het oppervlak van de cel en de
+				bedekkingsgraad van de cel zelf (BaseData/Zonneladder/Bedekkingsgraad, #940), zodat een parkeerterrein of een plas van een paar cellen zijn eigen bedekking krijgt. De eenheid moet meekomen: de allocatie zeeft met nth_element_weighted, en dat eist dat
 				het gewicht dezelfde metriek draagt als de claim; een cast naar kale float32 breekt daar de zaaglijn van elke subsector (zie de valkuil over float32(x) tegenover x[float32]).";
 
 	attribute<ValUnit> Ondergrens    (CompactedAdminDomain) := = IsKantoorVerdikking
 	                                                           ? 'value(collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, /BaseData/StartState/KantoorDominantie/WerkBanenWaarKantoorDominant) / (1f + VariantParameters/VariantK/Kantoorcoefficient_Groeifactor[VariantParameters/VariantK/V/'+Variant_name+']), ValUnit)'
 	                                                           : IsOverheidVerdikking
 	                                                           ? 'value(collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, /BaseData/StartState/OverheidDominantie/WerkBanenWaarOverheidDominant) * /ModelParameters/Werken/VerdikkingsFactor_Overheid, ValUnit)'
+	                                                           : IsZon
+	                                                           ? 'MakeDefined(value(collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, /BaseData/StartState/StateBasisjaar/Src/Zon/Totaal), ValUnit), 0[ValUnit])'
 	                                                           : 'const(0[ValUnit], CompactedAdminDomain)'
 	, Descr = "Potentieelondergrens voor bestaande kantoorcellen (#668): op een cel van 25 meter waar kantoor de werkstand domineert geldt minimaal de eigen werkstand maal de verdikkingsfactor, de capaciteit
 				die bureaudeling in situ vrijspeelt. De factor is 1 gedeeld door (1 plus de groeifactor van de kantoorcoefficient), zodat de ondergrens altijd boven de stand van de cel ligt en door de
 				dichtheidsdrempel in de zeef komt. Elders nul, zodat max_elem daar niets doet. Een celgrootheid en daarom hier en niet in de dichtheid op 100 meter (#770): op de hectare uitgesmeerd haalde
 				een pandcel de saldotoets per cel nooit, terwijl de lege buurcellen de ondergrens kregen zonder dominant te zijn. De tweede tak doet hetzelfde voor overheid en kwartaire diensten, apart omdat de
 				factor een andere herkomst heeft: bij kantoor volgt hij uit de kantoorcoefficient en beweegt hij mee per variant, hier is het een waargenomen verdikkingstempo dat als parameter vastligt
-				(ModelParameters/Werken/VerdikkingsFactor_Overheid).";
+				(ModelParameters/Werken/VerdikkingsFactor_Overheid). De derde tak geldt voor zon: het vermogen dat er in het basisjaar al staat, zodat een bestaand park dat de allocatie opnieuw aan zon
+				toewijst zijn vermogen houdt en niet terugvalt naar het lagere vermogen van een nieuw zonneveld (#940); een deels bedekte cel wordt wel tot dat vermogen aangevuld.";
 
 	attribute<ValUnit> PotentieelMetOndergrens (CompactedAdminDomain) := = HeeftVerdikkingsondergrens ? 'max_elem(Potentieel, Ondergrens)' : 'Potentieel';
 
