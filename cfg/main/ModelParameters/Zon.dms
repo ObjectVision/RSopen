@@ -10,8 +10,9 @@
 // Deze file specificeert de ModelParameters: Parameters die voor elk scenario en elke Variant hetzelfde zijn.
 //
 // Onderdeel: Zon en wind
-// Herkomst: geen eigen bronbestanden; kennis en rekenregels: KEV; expert judgement PBL (PBL-7); codes in de
-//   bestanden: PBL-7; modellen genoemd: KEV (Klimaat- en Energieverkenning); expert judgement genoemd (PBL)
+// Herkomst: geen eigen bronbestanden; kennis en rekenregels: KEV; expert judgement PBL (PBL-7); rendementscurve
+//   van zon-pv uit het datasheet van de Danish Energy Agency (augustus 2026); levensduur van de panelen UU-1; codes
+//   in de bestanden: PBL-7, UU-1; modellen genoemd: KEV (Klimaat- en Energieverkenning); expert judgement genoemd (PBL)
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -30,9 +31,48 @@ container Zon
 	parameter<MW_ha>   Vermogen_ha_laag                                     := 0.6[MW_ha], Descr = "blz 11, blz 9; Per hectare kunnen 0,6 tot 1,2 MW aan panelen worden geplaatst, gemiddeld wordt gerekend met 0,8 MW per hectare", URL = "https://www.rvo.nl/sites/default/files/2016/09/Grondgebonden%20Zonneparken%20-%20verkenning%20afwegingskadersmetbijlagen.pdf";
 	parameter<MW_ha>   Vermogen_ha_midden                                   := 0.8[MW_ha], Descr = "blz 11, blz 9; Per hectare kunnen 0,6 tot 1,2 MW aan panelen worden geplaatst, gemiddeld wordt gerekend met 0,8 MW per hectare", URL = "https://www.rvo.nl/sites/default/files/2016/09/Grondgebonden%20Zonneparken%20-%20verkenning%20afwegingskadersmetbijlagen.pdf";
 	parameter<MW_ha>   Vermogen_ha_hoog                                     := 1.2[MW_ha], Descr = "blz 11, blz 9; Per hectare kunnen 0,6 tot 1,2 MW aan panelen worden geplaatst, gemiddeld wordt gerekend met 0,8 MW per hectare", URL = "https://www.rvo.nl/sites/default/files/2016/09/Grondgebonden%20Zonneparken%20-%20verkenning%20afwegingskadersmetbijlagen.pdf";
-	parameter<MW_ha>   Vermogen_ha                                          := = 'Vermogen_ha_'+Vermogen_ref, Descr = "Het vermogen per ha van de bestaande zonneparken in de BRT (SourceData/Energie/Zon). Een nieuw zonneveld rekent met Vermogen_m2Paneel maal de bedekkingsgraad hieronder (#940).";
+	parameter<MW_ha>   Vermogen_ha                                          := = 'Vermogen_ha_'+Vermogen_ref, Descr = "Het vermogen per ha van de bestaande zonneparken in de BRT (SourceData/Energie/Zon), tot ze na Levensduur worden vervangen (#943). Een nieuw zonneveld rekent met PerJaar/Vermogen_m2Paneel van zijn zichtjaar maal de bedekkingsgraad hieronder (#940).";
 
-	parameter<W_m2>    Vermogen_m2Paneel                                    := 220[W_m2], Descr = "Het piekvermogen per m2 paneel: het rendement maal de instraling van 1000 W/m2 waarop het piekvermogen gemeten wordt. Maal de bedekkingsgraad geeft het vermogen per m2 grond van een nieuw zonneveld (#940).", Source = "Fraunhofer ISE, Photovoltaics Report, editie mei 2025: commerciele monokristallijne panelen boven 22 procent rendement";
+	unit<UInt8> Rendementcurve : NrOfRows = 5
+	, Descr = "Het rendement van een zonnepaneel naar het jaar waarin het geplaatst wordt (#943): het deel van de instraling dat het paneel in stroom omzet. PerJaar hieronder interpoleert lineair tussen deze jaren en houdt voor het eerste jaar de eerste en na het laatste jaar de laatste waarde vast."
+	, Source = "Danish Energy Agency, Technology Data for Generation of Electricity and District Heating, datasheet augustus 2026, blad 22 Utility-scale PV, regel PV module conversion efficiency"
+	, URL = "https://ens.dk/media/8615/download"
+	{
+		attribute<yr>      Jaar      : [2025, 2030, 2035, 2040, 2050];
+		attribute<Float32> Rendement : [0.24, 0.25, 0.27, 0.29, 0.32];
+	}
+	parameter<W_m2>    Instraling_STC                                       := 1000[W_m2], Descr = "De instraling waarop het piekvermogen van een paneel gemeten wordt (standaardtestcondities). Het piekvermogen per m2 paneel is het rendement maal dit getal.";
+
+	unit<UInt16> PerJaar := range(uint16, 1900w, 2201w)
+	, Descr = "Het rendement en het piekvermogen per m2 paneel voor elk jaar van plaatsing, uit Rendementcurve (#943). Een nieuw zonneveld krijgt het vermogen van het zichtjaar waarin het gealloceerd wordt (Templates/Densities/DichtheidZichtjaar_T), een vervangen park dat van het jaar van vervanging (Vervanging hieronder). Een jaar zoek je op met value(jaar, PerJaar)."
+	{
+		attribute<yr>             Jaartal           := uint16(id(.))[yr];
+		attribute<yr>             JaarBegrensd      := min_elem(max_elem(Jaartal, first(Rendementcurve/Jaar)), last(Rendementcurve/Jaar)), Descr = "Het jaar, begrensd op het eerste en het laatste jaar van de curve.";
+		attribute<Rendementcurve> Van               := min_elem(classify(JaarBegrensd, Rendementcurve/Jaar), (#Rendementcurve - 2)[Rendementcurve]), Descr = "Het jaar van de curve waar het stuk begint waarin dit jaar valt; het laatste jaar van de curve hoort bij het laatste stuk.";
+		attribute<Float32>        Fractie           := float32(JaarBegrensd - Rendementcurve/Jaar[Van]) / float32(Rendementcurve/Jaar[Van + 1b] - Rendementcurve/Jaar[Van]), Descr = "Hoe ver dit jaar in zijn stuk van de curve ligt, van 0 aan het begin tot 1 aan het eind.";
+		attribute<Float32>        Rendement         := Rendementcurve/Rendement[Van] + Fractie * (Rendementcurve/Rendement[Van + 1b] - Rendementcurve/Rendement[Van]);
+		attribute<W_m2>           Vermogen_m2Paneel := Rendement * Instraling_STC, Descr = "Het piekvermogen per m2 paneel. Maal de bedekkingsgraad geeft het vermogen per m2 grond van een nieuw zonneveld (#940).";
+	}
+
+	parameter<yr>      Levensduur                                           := 25[yr], Descr = "Na hoeveel jaar de panelen van een zonneveld worden vervangen door panelen van het jaar van vervanging, met het rendement van dat jaar (#943). Het datasheet van de Danish Energy Agency (augustus 2026) noemt een technische levensduur van 40 jaar.", Source = "UU-1, overleg van 14 december 2026";
+	parameter<Float32> MinAandeelOverlapBouwjaar                            := 0.5f, Descr = "Hoeveel van het kleinste van twee zonneparken hun doorsnede moet bedekken om ze als hetzelfde park te tellen bij het bouwjaar (SourceData/Energie/Zon, #943). Zo houdt een park dat in een latere jaargang van de BRT een nieuw lokaalid kreeg zijn bouwjaar.";
+
+	Template Vervanging_T
+	: Descr = "De vervanging van zonnepanelen tussen twee jaren, per bouwjaar van het park (#943). Een park van bouwjaar b krijgt in b plus Levensduur nieuwe panelen, en daarna elke Levensduur opnieuw; het vervangjaar telt mee zodra het op of voor het zichtjaar ligt, want het bouwjaar uit de BRT is een bovengrens. Het paneeloppervlak blijft gelijk, dus het vermogen gaat mee met het rendement van PerJaar."
+	{
+		parameter<yr> VorigJaar;
+		parameter<yr> Jaar;
+		//
+		attribute<UInt16>  RondesVorig     (PerJaar) := uint16((max_elem(VorigJaar, PerJaar/Jaartal) - PerJaar/Jaartal) / Levensduur), Descr = "Hoe vaak een park van dit bouwjaar in VorigJaar al vervangen is.";
+		attribute<UInt16>  Rondes          (PerJaar) := uint16((max_elem(Jaar, PerJaar/Jaartal) - PerJaar/Jaartal) / Levensduur), Descr = "Hoe vaak een park van dit bouwjaar in Jaar al vervangen is.";
+		attribute<yr>      PaneeljaarVorig (PerJaar) := PerJaar/Jaartal + Levensduur * RondesVorig, Descr = "Het jaar van de panelen die er in VorigJaar liggen.";
+		attribute<yr>      Paneeljaar      (PerJaar) := PerJaar/Jaartal + Levensduur * Rondes, Descr = "Het jaar van de panelen die er in Jaar liggen.";
+		attribute<Bool>    IsVervangen     (PerJaar) := Paneeljaar > PaneeljaarVorig, Descr = "Krijgt een park van dit bouwjaar tussen VorigJaar en Jaar nieuwe panelen?";
+		attribute<Float32> Factor          (PerJaar) := PerJaar/Rendement[value(Paneeljaar, PerJaar)] / PerJaar/Rendement[value(PaneeljaarVorig, PerJaar)], Descr = "Het vermogen in Jaar gedeeld door dat in VorigJaar: 1 zonder vervanging.";
+		attribute<Float32> FactorSindsBouw (PerJaar) := PerJaar/Rendement[value(Paneeljaar, PerJaar)] / PerJaar/Rendement, Descr = "Het vermogen in Jaar gedeeld door dat in het bouwjaar.";
+	}
+	container Vervanging := for_each_ne(/Classifications/Time/Zichtjaar/name, 'Vervanging_T(' + string(/Classifications/Time/Zichtjaar/PrevYearRange_rel) + '[yr], ' + string(/Classifications/Time/Zichtjaar/YearRange_rel) + '[yr])')
+	, Descr = "Per zichtjaar de vervanging sinds het vorige zichtjaar, of sinds het basisjaar in het eerste zichtjaar (#943). Templates/Allocatie/Zichtjaar_T leest Factor voor de stand, Templates/PotentieleStates/PerSectorxSubsector_T leest FactorSindsBouw voor de ondergrens van een bestaand park.";
 
 	container Bedekkingsgraad
 	: Descr = "Het deel van de grond dat een nieuw zonneveld met panelen bedekt, per soort grond (#940). BaseData/Zonneladder/Bedekkingsgraad geeft elke cel een van deze waarden; valt een cel onder meer soorten, dan geldt de eerste in de volgorde hieronder."
