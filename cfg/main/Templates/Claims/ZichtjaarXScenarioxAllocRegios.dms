@@ -498,21 +498,7 @@ Template Zichtjaar_T
 				attribute<MW>  VermogenVoorOpwek (RegioUnitSub) := ((Nationaal/Zichtjaar/Src[id])[GWh] / Vollasturen)[MW]
 				, Descr = "Het vermogen dat de hele landelijke opwek van zon in dit zichtjaar zou vragen als hij in deze regio stond: de opwek gedeeld door Vollasturen. Elke verdeling hieronder neemt daar het aandeel van de regio van, dus samen halen de regio's de landelijke opwek als de zonnevelden op de gemiddelde capacity factor van hun regio liggen.";
 				attribute<MW> Evenredig (RegioUnitSub) := = '(VermogenVoorOpwek * const(1[float32] / #RegioUnitSub[float32], RegioUnitSub))[MW]';
-																attribute<MW> Ruimte    (RegioUnitSub) := = '(VermogenVoorOpwek
-																* (
-																	sum_uint32(
-																		ThisVariant/Zeef/'+Zichtjaar_name+'/SectorxSubsectoren/Zon/Totaal/IsBeschikbaar
-																		, collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain , RegioUnitSub/Per_AdminDomain ) 
-																	)[float32] 
-																	/ 
-																	sum(
-																		sum_uint32(
-																			ThisVariant/Zeef/'+Zichtjaar_name+'/SectorxSubsectoren/Zon/Totaal/IsBeschikbaar
-																			, collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain , RegioUnitSub/Per_AdminDomain )
-																		)[float32]
-																	)
-																  )
-																)[MW]';
+																attribute<MW> Ruimte    (RegioUnitSub) := = '(VermogenVoorOpwek * (Subsectoren/NrBeschikbaar[float32] / sum(Subsectoren/NrBeschikbaar[float32])))[MW]';
 																attribute<MW> Vraag     (RegioUnitSub) := = '(VermogenVoorOpwek * (sum(/BaseData/StartState/VBOs_ModelJaar, RegioUnitSub/per_AdminDomain)[float32]
 																                                          / sum(sum(/BaseData/StartState/VBOs_ModelJaar, RegioUnitSub/per_AdminDomain)[float32])[float32]))[MW]';
 															}
@@ -527,6 +513,29 @@ Template Zichtjaar_T
 			                                                        )';
 			
 			attribute<MW>     Totaal                 (RegioUnit) := =ModelParameters/StudyArea != 'Friesland' ? 'Totaal0' : 'Totaal_Friesland';
+
+			container Subsectoren
+			: Descr = "De verdeling van de zonclaim van de regio over de subsectoren van zon (#942). Elke subsector houdt zijn bestaande parken uit het basisjaar, en de groei daarboven gaat naar het aandeel van de subsector in
+						het vermogen dat de beschikbare grond van de regio kan dragen: de beschikbare cellen maal hun bedekkingsgraad. Samen blijven de subsectoren op Totaal; ligt Totaal onder de bestaande parken, dan krijgt elke subsector daar
+						zijn aandeel in de bestaande parken van."
+			{
+				attribute<RegioUnitSub> RegioUnitSub_rel (CompactedAdminDomain) := collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, RegioUnitSub/Per_AdminDomain);
+				attribute<Float32>      Bedekkingsgraad  (CompactedAdminDomain) := collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, /BaseData/Zonneladder/Bedekkingsgraad);
+				attribute<UInt32>       NrBeschikbaar    (RegioUnitSub)         := ='add('+asItemList('sum_uint32(ThisVariant/Zeef/'+Zichtjaar_name+'/SectorxSubsectoren/Zon/'+/Classifications/Actor/ZonKlasses/name+'/IsBeschikbaar, RegioUnitSub_rel)')+')', Descr = "Het aantal cellen in de regio dat voor een van de subsectoren van zon beschikbaar is; de subsectoren sluiten elkaar uit, dus dit is het aantal beschikbare cellen voor zon. Voor de verdeling Ruimte.";
+
+				container Bestaand := for_each_nedv(/Classifications/Actor/ZonKlasses/name, 'recollect_by_cond(RegioUnitSub_Condition, sum(/BaseData/StartState/StateBasisjaar/Src/Zon/'+/Classifications/Actor/ZonKlasses/name+', RegioUnitSub/Per_AdminDomain))', RegioUnit, MW), Descr = "Het vermogen van de bestaande parken in de regio, per subsector.";
+				container Ruimte   := for_each_nedv(/Classifications/Actor/ZonKlasses/name, 'recollect_by_cond(RegioUnitSub_Condition, sum(float32(ThisVariant/Zeef/'+Zichtjaar_name+'/SectorxSubsectoren/Zon/'+/Classifications/Actor/ZonKlasses/name+'/IsBeschikbaar) * Bedekkingsgraad, RegioUnitSub_rel))', RegioUnit, Float32), Descr = "De beschikbare grond van de subsector in de regio, gewogen met de bedekkingsgraad, in cellen.";
+
+				attribute<MW>      Bestaand_Totaal (RegioUnit) := ='add('+asItemList('Bestaand/'+/Classifications/Actor/ZonKlasses/name)+')';
+				attribute<Float32> Ruimte_Totaal   (RegioUnit) := ='add('+asItemList('Ruimte/'+/Classifications/Actor/ZonKlasses/name)+')';
+				attribute<MW>      Groei           (RegioUnit) := max_elem(Totaal - Bestaand_Totaal, 0[MW]), Descr = "Wat de claim van de regio boven de bestaande parken uitkomt.";
+
+				container Claim := for_each_nedv(/Classifications/Actor/ZonKlasses/name
+					, 'Totaal >= Bestaand_Totaal ? Bestaand/'+/Classifications/Actor/ZonKlasses/name+' + Groei * (Ruimte_Totaal > 0f ? Ruimte/'+/Classifications/Actor/ZonKlasses/name+' / Ruimte_Totaal : 1f / float32(#/Classifications/Actor/ZonKlasses)) : Totaal * Bestaand/'+/Classifications/Actor/ZonKlasses/name+' / Bestaand_Totaal'
+					, RegioUnit, MW), Descr = "De claim per subsector. Zonder beschikbare grond in de regio gaat de groei in gelijke delen naar de subsectoren.";
+			}
+			attribute<MW>     Landbouwgrond          (RegioUnit) := Subsectoren/Claim/Landbouwgrond, Descr = "De claim van zonnevelden op landbouwgrond (#942), zie Subsectoren. Dezelfde namen als Classifications/Actor/ZonKlasses.";
+			attribute<MW>     OverigeGrond           (RegioUnit) := Subsectoren/Claim/OverigeGrond, Descr = "De claim van zonnevelden op overige grond (#942), zie Subsectoren.";
 		}
 		container             Zon                             := = /ModelParameters/SectorAllocRegio/Uq_Sectors/HasZonSector ? 'Zon_T()' : '/Templates/Leeg', Descr = "De claim zonnevelden, zie Zon_T. Leeg zonder zonsector (pbl-nl/model-RSopen#53).";
 		
