@@ -17,7 +17,9 @@ geeft exit 1 zodra een laag faalt.
 
 1. Profiel: staan de sleutelparameters op de stand die bij deze projectlijn hoort (ModelParameters/
    Productieprofiel). De tabel en de norm staan in cfg/main/Preflight.dms; dit script vraagt eerst de
-   csv op en daarna de telling, zodat de csv er ook staat wanneer de telling de run afbreekt.
+   csv op en daarna de telling, zodat de csv er ook staat wanneer de telling de run afbreekt. In dezelfde
+   laag de toets of elke regio van een allocatie-indeling in gebruik helemaal binnen of buiten het
+   studiegebied ligt (#909), met de regio's die over de grens lopen op het scherm.
 2. Invoer: staan de bestanden er die pas laat in de run gelezen worden? De ontkoppelde basedata (een
    representatief bestand per stap, met de stap die het maakt), de plancapaciteitsgrids per zichtjaar
    en de claim-CSV van het eerste zichtjaar. Zonder deze laag stranden die pas na een uur rekenen, en
@@ -29,9 +31,9 @@ geeft exit 1 zodra een laag faalt.
    zonder ontkoppeling.
 
 Wat laag 3 NIET vangt: een meta-expressie instantieert alleen de tak die bij de huidige schakelaars
-hoort, en een item in een Template bestaat pas na instantiatie. Een boomcontrole over alle takken
-vraagt om UpdateMetaInfo in de Python-binding van GeoDMS; aangevraagd in ObjectVision/GeoDMS#1279.
-Zolang die er niet is, dekt laag 3 de gekozen takken van het actieve profiel.
+hoort, en een item in een Template bestaat pas na instantiatie. Laag 3 dekt dus de gekozen takken van
+het actieve profiel. Een controle over de hele boom kan met update_metainfo() in de Python-binding van
+GeoDMS (ObjectVision/GeoDMS#1279); die staat niet in dit script, zie pbl-nl/model-RSopen#53.
 
 WAAROM LAAG 3 STANDAARD UIT STAAT. Hij vindt echte fouten: op 22 september 2026 kwamen ObjectVision/
 RSopen#838 (een toets die twee varianten bij naam noemde) en een pad zonder leidende slash in de
@@ -44,8 +46,9 @@ de echte configuratie. De signaal-ruisverhouding is daarmee omgeslagen.
 
 Zet hem aan met --boom wanneer je gericht naar naamfouten zoekt, bijvoorbeeld na een merge of na het
 verwijderen van een item, en toets elke melding daarna los op de echte configuratie voordat je hem
-gelooft. Structureel wordt dit pas opgelost door UpdateMetaInfo in de Python-binding van GeoDMS
-(ObjectVision/GeoDMS#1279): dan hoeft er geen bestand meer te bestaan om een naam te kunnen opzoeken.
+gelooft. Ook update_metainfo() in de Python-binding lost dat niet op: een lezer van een mmd die er niet
+is, kent zijn kolommen niet. Wie de staart kwijt wil, toetst in een kopie waarvan de LocalData de
+ontkoppelde bestanden van een recente run bevat.
 
 Uitvoer: <uit>/preflight.csv met laag, toets, oordeel en melding, en hetzelfde op het scherm.
 Zie pbl-nl/model-RSopen#53 en ObjectVision/RSopen#833; wat laag 3 als eerste vond staat in
@@ -65,25 +68,28 @@ from pathlib import Path
 # Laag 3 is een naamcontrole. In de wegwerpkopie is de LocalData leeg, dus elk item dat een tif of een
 # mmd van een eerdere stap terugleest meldt daar een bestandsfout. Die zegt niets over de code en hoort
 # bij laag 2; alleen de meldingen hieronder tellen als fout van laag 3.
-BESTANDSFOUT = ("TIFFOpen Error", "cannot open dataset", "No such file or directory", "Cannot open",
+BESTANDSFOUT = ("TIFFOpen Error", "TIFFOpenW Error", "cannot open dataset", "No such file or directory", "Cannot open",
                 "cannot be opened", "Failure(4)")
 
 # Namen die een operator pas bij het rekenen aan zijn unit hangt. De naamcontrole kijkt ervoor en
 # meldt ze als onbekend, terwijl ze in een echte run gewoon bestaan: de allocatielogs van de
 # NL2120-productierun van 29 augustus 2026 (run2120/*allocatie-BAU-Y20*.log) bevatten geen enkele
 # foutregel, terwijl elke iteratie deze items aanroept. Districts komt van district_8 in
-# Templates/Allocatie/Iter_T/Iter_Allocatie.dms, waar het de clusters van aaneengesloten cellen geeft.
-# Voeg een naam hier alleen toe nadat je hebt vastgesteld dat een geslaagde run hem wel oplost.
-OPERATOR_SUBITEM = ("Unknown identifier 'Districts'",)
+# Templates/Allocatie/Iter_T/Iter_Allocatie.dms, waar het de clusters van aaneengesloten cellen geeft. Landuse en
+# statusFlag komen uit de landbouwallocatie in Templates/Allocatie/Iter_Landbouw_T.dms (Alloc_Result en de IntegrityCheck
+# van per_SectorxSubsector); het allocatielog van NbSGenuanceerd Y2040 uit de NL2120-productierun van 11 september 2026
+# rekent die tak zonder foutregel. Voeg een naam hier alleen toe nadat je hebt vastgesteld dat een geslaagde run hem
+# wel oplost.
+OPERATOR_SUBITEM = ("Unknown identifier 'Districts'", "Unknown identifier 'Landuse'", "Unknown identifier 'statusFlag'")
 
 # Een representatief bestand per basedata-stap, met de stap die het maakt. Overgenomen uit de
-# eis-lijst van batch/Run2120.ps1 (ObjectVision/RSopen#816): zeg vooraf welk ontkoppeld bestand
+# eis-lijst van batch/RunAllocatie.ps1 (ObjectVision/RSopen#816): zeg vooraf welk ontkoppeld bestand
 # ontbreekt, in plaats van na een uur rekenen om te vallen op "Unknown identifier". De lijst is een
 # ondergrens en geen inventaris. Paden zijn relatief aan de LocalData van deze werkkopie.
 BASEDATA = [
     ("BaseData/Vastgoed/BAG_{bag}_History/WP5/*.mmd",        "WP5-pandtypering",        "/WriteBaseData/Generate_Run1"),
     ("BaseData/Grondgebruik/BBG/BBG*_25m_Modus_*.tif",       "BBG-vergridding",         "/WriteBaseData/Generate_Run2"),
-    ("BaseData/Vastgoed/Verwervingskosten_Woningen_*.tif",   "verwervingskosten",       "/WriteBaseData/Generate_Run2"),
+    ("BaseData/Vastgoed/Verwervingskosten_Woningen_*.tif",   "verwervingskosten",       "/WriteBaseData/Generate_Run3"),
     ("BaseData/StandBasisjaar/Wonen/*.tif",                  "stand basisjaar",         "/WriteBaseData/Generate_Run3"),
     ("BaseData/Vastgoed/WP2xVSSH_Proxy/*",                   "woningsubsector-proxies", "/WriteBaseData/Generate_Run3"),
     ("BaseData/Vastgoed/Sloopkosten_Woningen_*.tif",         "sloopkosten",             "/WriteBaseData/Generate_Run3"),
@@ -92,7 +98,8 @@ BASEDATA = [
 
 # Het profiel zelf eerst: zijn IntegrityCheck noemt de profielen die deze tak kent, en vuurt alleen als
 # de parameter zelf wordt opgevraagd, niet als de domeintabel of de profieltabel hem leest.
-PROFIEL_ITEMS = ["/ModelParameters/Productieprofiel", "/Preflight/Profiel/Schrijf", "/Preflight/Profiel/Afwijkingen"]
+PROFIEL_ITEMS = ["/ModelParameters/Productieprofiel", "/Preflight/Profiel/Write", "/Preflight/Profiel/Afwijkingen"]
+STUDIEGEBIED_ITEMS = ["/Preflight/Studiegebied/Write", "/Preflight/Studiegebied/RegiosOverGrens"]
 INVOER_ITEMS = ["/Preflight/Invoer/Plancapaciteit", "/Preflight/Invoer/Claims"]
 # De items die RunAll.cmd, RunVariantData.cmd en RunZichtjaren.cmd opvragen, in die volgorde.
 BOOM_ITEMS = [
@@ -118,7 +125,7 @@ def exe_uit_runall() -> str:
     """De GeoDMS-versie die RunAll.cmd zet, zodat de preflight niet op een andere versie toetst."""
     tekst = (projdir() / "batch" / "RunAll.cmd").read_text(encoding="utf-8", errors="replace")
     m = re.search(r"^set geodmsversion=(\S+)", tekst, re.M)
-    versie = m.group(1) if m else "GeoDms20.23.1.m"
+    versie = m.group(1) if m else "GeoDms20.31.0.m"
     return rf"C:\Program Files\ObjectVision\{versie}\GeoDmsRun.exe"
 
 
@@ -191,7 +198,7 @@ def wegwerpkopie(cfg: Path) -> tuple[Path, Path]:
     De kopie is ongeveer 5 MB en gaat na afloop weg; de brondata staat buiten cfg en wordt niet geraakt.
 
     In de kopie gaan de ontkoppel-schakelaars uit. Die LocalData is leeg, en een unit die haar kolommen
-    uit een mmd-storage haalt (AfleidingPandType/Results) heeft zonder dat bestand geen kolom WP5_rel;
+    uit een mmd-storage haalt (AfleidingPandType/Results/Levering) heeft zonder dat bestand geen kolom WP5_rel;
     de naamcontrole meldt dan een onbekende naam voor een bestand dat ontbreekt, niet voor code die fout is.
     Met de schakelaars uit kiest elke meta-expressie de tak die rekent, en dat is de tak die in de
     configuratie staat en dus de tak die deze laag hoort te toetsen. Of de ontkoppelde bestanden er zijn
@@ -201,6 +208,10 @@ def wegwerpkopie(cfg: Path) -> tuple[Path, Path]:
     if doel.exists():
         shutil.rmtree(doel, ignore_errors=True)
     shutil.copytree(cfg.parent, doel / "cfg")
+    # Data moet mee: de SOMERS-datasheet, de CBS-kerncijfers per wijk en buurt en twee classificatietabellen hangen
+    # aan %ProjDir%/Data, en zonder die map meldt elke lezer daarvan een onbekende kolom.
+    if (cfg.parent.parent / "Data").is_dir():
+        shutil.copytree(cfg.parent.parent / "Data", doel / "Data")
     # De mmd-stores meenemen. Een mmd levert zijn kolommen uit de dictionary in het bestand, dus zonder
     # die stores meldt elke lezer een onbekende naam in plaats van een ontbrekend bestand, en dat is in
     # een naamcontrole niet van een echte fout te onderscheiden. Het zijn mappen van samen ongeveer 50 MB
@@ -276,6 +287,7 @@ def main(argv: list[str]) -> int:
         print(f"[{oordeel}] {laag}/{naam}  ({time.time() - t:.1f} s{staart})" + (f"\n       {melding}" if melding else ""))
 
     toets("1_profiel", "sleutelparameters", PROFIEL_ITEMS)
+    toets("1_profiel", "studiegebied", STUDIEGEBIED_ITEMS)
 
     bag = bag_datum(cfg)
     ontbreekt = [(o, stap) for patroon, o, stap in BASEDATA if not list(localdata().glob(patroon.format(bag=bag)))]
@@ -315,6 +327,23 @@ def main(argv: list[str]) -> int:
             for r in fails:
                 naam, verwacht, werkelijk, _ = next(csv.reader([r]))
                 print(f"  {naam}: staat op {werkelijk}, profiel verwacht {verwacht}")
+
+    # De jongste, want een eerdere preflight met een ander studiegebied laat zijn eigen csv achter.
+    gebied_csv = max(uit.glob("studiegebied_*.csv"), key=lambda p: p.stat().st_mtime, default=None)
+    if gebied_csv:
+        # GDAL neemt de hoofdletters van de kolomnamen niet altijd over uit de configuratie, dus de sleutels in kleine letters.
+        rijen = [{k.lower(): v for k, v in r.items()} for r in csv.DictReader(gebied_csv.read_text(encoding="utf-8").splitlines())]
+        over = [r for r in rijen if r["in_gebruik"] == "1" and r["aantal"] != "0"]
+        stop = [r for r in over if r.get("waarschuwing") != "1"]
+        waarschuw = [r for r in over if r.get("waarschuwing") == "1"]
+        if stop:
+            print("\nAllocatieregio's die maar voor een deel in het studiegebied liggen:")
+            for r in stop:
+                print(f"  {r['indeling']}: {r['regios']}")
+        if waarschuw:
+            print("\nWaarschuwing: deze regio's liggen maar voor een deel in het studiegebied. De run gaat door, maar de sector op deze indeling hoort niet gelezen te worden:")
+            for r in waarschuw:
+                print(f"  {r['indeling']}: {r['regios']}")
 
     mislukt = [r for r in regels if r["oordeel"] == "FAIL"]
     print(f"\n{len(regels) - len(mislukt)} van {len(regels)} toetsen geslaagd.")

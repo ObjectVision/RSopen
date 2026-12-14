@@ -1,0 +1,165 @@
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// Dit is RSOpen, de open source versie van het model RuimteScanner. Het scipt wordt uitgegeven onder GNU-GPL licentie.
+//
+// RSOpen is ontwikkeld door PBL Planbureau voor de Leefomgeving, i.s.m Object Vision, VU Vrije Universiteit Amsterdam en Deltares
+// Opdrachtgever/ontwikkelaar PBL: Bas van Bemmel (Bas.vanBemmel@pbl.nl)
+// Contactpersoon/ontwikkelaar Object Vision: Jip Claassens (jclaassens@objectvision.nl)
+// Contactpersoon/ontwikkelaar Deltares: Bart Rijken (bart.rijken@deltares.nl)
+//
+// De invoer voor de hittestress van een beleidsvariant (#857): per cel van 100 meter het oppervlak naar type, de
+// kroonbedekking, de woningen, de inwoners en de banen, als tabel voor DUCA, de rekentool van Deltares die per buurt van
+// 100 meter de hete uren en warme nachten uitrekent. Een sjabloon voor het basisjaar en de zichtjaren, zodat beide
+// dezelfde definities gebruiken.
+//
+// Onderdeel: Indicatoren hitte
+// Herkomst: geen eigen bronbestanden; data via BaseData/Grondgebruik/BGT, BaseData/Grondgebruik/Kroonbedekking en de
+//   ontwikkelpakketten; kennis en rekenregels: tellingen in RSopen
+//
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+Template Hitte_T
+: Descr = "De invoer voor de hittestress per cel van 100 meter (#857), voor het basisjaar en elk zichtjaar: het oppervlak verdeeld over gebouw, verhard, water, groen en kale grond, die samen het land in de cel vullen,
+			de kroonbedekking van bovenaf gezien, de gemiddelde gebouwhoogte, en de woningen, inwoners en banen. Een cel van 25 meter neemt zijn verdeling van het ontwikkelpakket als de allocatie er een heeft ingericht, en anders de
+			verharding van dit jaar uit Verharding met het onverharde deel verdeeld zoals in de BGT van het basisjaar. De tabel gaat naar DUCA van Deltares, dat er de hete uren en warme nachten bij opzoekt."
+{
+	parameter<String>  Zichtjaar_name;
+	//
+
+	parameter<Bool>    IsStartYear        := lowercase(Zichtjaar_name) == lowercase('Basisjaar');
+	parameter<String>  Map                := IsStartYear ? 'Basisjaar' : Casus_name, Descr = "De uitvoermap onder Indicatoren: het basisjaar is voor elke casus gelijk en staat daarom een keer in de map Basisjaar, zoals de sterfte van het basisjaar.";
+	parameter<String>  FileName_Buurt100m := '%LocalDataProjDir%/Indicatoren/'+Map+'/Hitte_Buurt100m_'+Zichtjaar_name+'_'+/ModelParameters/StudyArea+'.parquet';
+
+	container Cel
+	: Descr = "Het land per cel van 25 meter in vierkante meters, verdeeld over vijf typen die samen het celoppervlak binnen het studiegebied vullen, met de kroonbedekking als zesde grootheid erbovenop. Buiten
+				het studiegebied is alles nul."
+	{
+		attribute<Float32>   InStudiegebied            (AdminDomain) := float32(AdminDomain/IsCompactedDomain);
+		attribute<meter2>    Oppervlak                 (AdminDomain) := const(AdminDomain/NrMeter2PerCell, AdminDomain) * InStudiegebied;
+
+		// -- een cel met een ingericht ontwikkelpakket: de inrichting van het pakket --
+		unit<UInt8>          OP                                      := ThisVariantClassifications/Vastgoed/OP;
+		container            OP_Buurt                                := ='ThisVariantClassifications/Vastgoed/OP_Buurt';
+		attribute<Float32>   OP_Totaal                          (OP) := OP_Buurt/Terreinoppervlakte/Totaal[float32];
+		attribute<Float32>   OP_Gebouw                          (OP) := OP_Buurt/Terreinoppervlakte/Totaal/GebouwVoetafdruk[float32] / OP_Totaal, Descr = "De voetafdruk van de gebouwen als fractie van de netto buurt van het pakket.";
+		attribute<Float32>   OP_Verhard                         (OP) := OP_Buurt/Terreinoppervlakte/Totaal/Verhard[float32] / OP_Totaal, Descr = "Verharding naast de gebouwen, uitgeefbaar en openbaar.";
+		attribute<Float32>   OP_Water                           (OP) := OP_Buurt/Terreinoppervlakte/Totaal/Water[float32] / OP_Totaal;
+		attribute<Float32>   OP_Groen                           (OP) := OP_Buurt/Terreinoppervlakte/Totaal/Groen[float32] / OP_Totaal, Descr = "Gras, struik en boom samen.";
+		attribute<Float32>   OP_Kaal                            (OP) := max_elem(OP_Buurt/Terreinoppervlakte/Totaal/Bruin[float32] / OP_Totaal, 0f), Descr = "Onverhard en onbegroeid, in de pakkettabel bruin geheten; daar de rest na verhard, groen en water, dus op nul begrensd tegen een afrondingsverschil.";
+		attribute<Float32>   OP_Boom                            (OP) := OP_Buurt/Terreinoppervlakte/Totaal/Groen/Boom[float32] / OP_Totaal, Descr = "Het deel van het groen dat als boom is ingericht; op een cel met dit pakket de kroonbedekking.";
+
+		attribute<Bool>      IsOPCel                   (AdminDomain) := = IsStartYear ? 'const(FALSE, AdminDomain)' : 'ThisYear/WaardeNabijheidGroen/Bron_Zichtjaar/IsOPCel', Descr = "Heeft de allocatie hier een ontwikkelpakket fysiek ingericht? Dezelfde toets als de groenwaardering, dus zonder de BAG-nieuwbouw, die geen inrichting van een pakket heeft.";
+		attribute<OP>        OP_rel                    (AdminDomain) := ThisYear/Stand/OP_rel;
+
+		// -- elke andere cel: de verharding van dit jaar en het onverharde deel zoals in de BGT --
+		attribute<Float32>   Verharding                (AdminDomain) := = IsStartYear ? 'ThisYear/Verharding/Result' : 'ThisYear/Verharding/Result[AdminDomain/rdc_25m_rel]', Descr = "De verharde fractie van de cel inclusief de gebouwen, uit de verhardingsindicator van dit jaar; die volgt de allocatie van wonen, werken en verblijfsrecreatie en de veranderingen van landgebruik.";
+		attribute<meter2>    VerhardMetGebouw          (AdminDomain) := min_elem(max_elem(MakeDefined(Verharding, 0f), 0f), 1f) * Oppervlak;
+		attribute<meter2>    Voetafdruk                (AdminDomain) := (MakeDefined(ThisYear/Stand/PandFootprint_Wonen, 0[meter2]) + MakeDefined(ThisYear/Stand/PandFootprint_Werken, 0[meter2]) + MakeDefined(ThisYear/Stand/PandFootprint_Verblijfsrecreatie, 0[meter2])) * InStudiegebied, Descr = "De voetafdruk van de panden in de stand van dit jaar: woningen, werklocaties en verblijfsrecreatie.";
+		attribute<meter2>    VoetafdrukBovenVerharding (AdminDomain) := max_elem(Voetafdruk - VerhardMetGebouw, 0[meter2]), Descr = "De voetafdruk die niet in de verharding past en daarom wegvalt: de BAG legt een pand ergens anders neer dan de BGT, of de stand telt meer pand dan de verharding draagt. Geen uitvoer; een maat voor hoe goed de twee bronnen op elkaar passen.";
+		attribute<meter2>    GebouwRest                (AdminDomain) := min_elem(Voetafdruk, VerhardMetGebouw);
+		attribute<meter2>    VerhardRest               (AdminDomain) := VerhardMetGebouw - GebouwRest;
+		attribute<meter2>    OnverhardRest             (AdminDomain) := Oppervlak - VerhardMetGebouw;
+
+		attribute<meter2>    BGT_Groen                 (AdminDomain) := MakeDefined(/BaseData/Grondgebruik/BGT/IsDefinedAndNotNoData/GroenOpp_AdminDomain, 0[meter2]);
+		attribute<meter2>    BGT_Water                 (AdminDomain) := MakeDefined(/BaseData/Grondgebruik/BGT/IsDefinedAndNotNoData/WaterOpp_AdminDomain, 0[meter2]);
+		attribute<meter2>    BGT_Kaal                  (AdminDomain) := MakeDefined(/BaseData/Grondgebruik/BGT/IsDefinedAndNotNoData/BruinOpp_AdminDomain, 0[meter2]);
+		attribute<meter2>    BGT_Onverhard             (AdminDomain) := BGT_Groen + BGT_Water + BGT_Kaal;
+		attribute<Bool>      IsWaterOplegging          (AdminDomain) := = IsStartYear ? 'const(FALSE, AdminDomain)' : '/Classifications/Grondgebruik/LandgebruikType/IsWater_hedonisch[ThisYear/WaardeNabijheidGroen/Bron_Zichtjaar/Type_Mutatie]', Descr = "Legt het model hier sinds het basisjaar open water op, zoet of zout? Gealloceerde waterberging telt niet: dat zijn natte graslanden en geen open water.";
+		attribute<Float32>   AandeelWater              (AdminDomain) := IsWaterOplegging ? 1f : BGT_Onverhard > 0[meter2] ? BGT_Water / BGT_Onverhard : 0f;
+		attribute<Float32>   AandeelKaal               (AdminDomain) := IsWaterOplegging ? 0f : BGT_Onverhard > 0[meter2] ? BGT_Kaal / BGT_Onverhard : 0f, Descr = "Het deel van het onverharde land dat kaal is, zoals in de BGT van het basisjaar; een cel die in de BGT geheel verhard was en nu onverhard land heeft, krijgt dat als groen.";
+
+		// -- de verdeling --
+		attribute<meter2>    Gebouw                    (AdminDomain) := IsOPCel ? OP_Gebouw[OP_rel]  * Oppervlak : GebouwRest;
+		attribute<meter2>    Verhard                   (AdminDomain) := IsOPCel ? OP_Verhard[OP_rel] * Oppervlak : VerhardRest, Descr = "Verhard naast de gebouwen.";
+		attribute<meter2>    Water                     (AdminDomain) := IsOPCel ? OP_Water[OP_rel]   * Oppervlak : OnverhardRest * AandeelWater;
+		attribute<meter2>    Groen                     (AdminDomain) := IsOPCel ? OP_Groen[OP_rel]   * Oppervlak : OnverhardRest * max_elem(1f - AandeelWater - AandeelKaal, 0f), Descr = "Het onverharde land dat geen water en niet kaal is; het aandeel is op nul begrensd, omdat een min een afrondingsverschil onder nul kan geven.";
+		attribute<meter2>    Kaal                      (AdminDomain) := IsOPCel ? OP_Kaal[OP_rel]    * Oppervlak : OnverhardRest * AandeelKaal;
+		attribute<meter2>    Kroon                     (AdminDomain) := IsOPCel ? OP_Boom[OP_rel]    * Oppervlak : min_elem(MakeDefined(ThisYear/BereikbaarheidGroen/Calc/KroonFractieCel, 0f), 1f) * Oppervlak
+		, Descr = "Het land onder een boomkroon, van bovenaf gezien, dus ook boven verharding of gras. Op een cel met een ingericht pakket de bomen van het pakket, anders de bomenkaart van 2022 met de kroon van nieuw stedelijk groen, zoals de groennormtoets hem leest.";
+
+		// -- de hoogte van de gebouwen: de panden van het basisjaar en de bouwlagen van een ingericht pakket --
+		unit<UInt32>         Pand                                    := ='/SourceData/Vastgoed/BAG/PerJaar/Y'+string(/ModelParameters/Model_StartYear)+'/pand';
+		unit<UInt32>         Toedeling                               := Pand/ToedelingsMatrix;
+		attribute<Float32>   Toedeling_Voetafdruk        (Toedeling) := Pand/Footprint[Toedeling/Pand_rel][Float32] * Toedeling/ToedelingPand, Descr = "Het deel van de voetafdruk van het pand dat in de cel ligt, in vierkante meters.";
+		attribute<Float32>   Toedeling_Hoogte            (Toedeling) := Pand/pand_hoogte[Toedeling/Pand_rel][Float32] / 100f, Descr = "De hoogte van het pand in meters, uit Pand Hoogte Nederland; leeg voor een pand zonder hoogte.";
+		attribute<Float32>   GebouwMetHoogte_Basis     (AdminDomain) := sum(IsDefined(Toedeling_Hoogte) ? Toedeling_Voetafdruk : 0f, Toedeling/AdminDomain_rel) * InStudiegebied;
+		attribute<Float32>   HoogteBasis               (AdminDomain) := GebouwMetHoogte_Basis > 0f ? sum(IsDefined(Toedeling_Hoogte) ? Toedeling_Hoogte * Toedeling_Voetafdruk : 0f, Toedeling/AdminDomain_rel) / GebouwMetHoogte_Basis : null_f, Descr = "De gemiddelde hoogte van de panden in de cel in het basisjaar, gewogen naar hun voetafdruk in de cel.";
+		attribute<Float32>   GebouwMetHoogte           (AdminDomain) := IsOPCel ? Gebouw[Float32] : min_elem(GebouwMetHoogte_Basis, Gebouw[Float32]), Descr = "De voetafdruk waarvan de hoogte bekend is: op een cel met een ingericht pakket het hele gebouw, elders de panden van het basisjaar met een hoogte, begrensd op het gebouw van dit jaar, zodat sloop meetelt. Nieuwe werklocaties en BAG-nieuwbouw hebben geen hoogte.";
+		attribute<Float32>   Hoogte                    (AdminDomain) := IsOPCel ? OP/Bouwlagen[OP_rel] * /ModelParameters/Wonen/Bouwlaaghoogte[Float32] : HoogteBasis, Descr = "De gebouwhoogte in meters: op een cel met een ingericht pakket de gemiddelde bouwlagen van het pakket maal ModelParameters/Wonen/Bouwlaaghoogte, elders die van de panden van het basisjaar.";
+		attribute<Float32>   HoogteMaalGebouw          (AdminDomain) := GebouwMetHoogte > 0f ? Hoogte * GebouwMetHoogte : 0f;
+
+		attribute<Woning>    Woningen                  (AdminDomain) := MakeDefined(ThisYear/Stand/Aantal_Woningen_Totaal, 0[Woning]) * InStudiegebied;
+		attribute<Woning>    WoningenNieuw             (AdminDomain) := = IsStartYear ? 'const(0[Woning], AdminDomain)' : 'max_elem(Woningen - MakeDefined(ThisCasus/Basisjaar/Stand/Aantal_Woningen_Totaal, 0[Woning]), 0[Woning]) * InStudiegebied', Descr = "De woningen die er sinds het basisjaar netto bij zijn gekomen.";
+		attribute<Persoon>   Inwoners                  (AdminDomain) := MakeDefined(ThisYear/Bevolking/Inwoners, 0[Persoon]) * InStudiegebied;
+		attribute<Persoon>   InwonersNieuw             (AdminDomain) := Woningen > 0[Woning] ? Inwoners * (WoningenNieuw / Woningen) : 0[Persoon], Descr = "De inwoners van de nieuwe woningen, naar hun aandeel in de woningen van de cel.";
+		container            Banen                                   := for_each_nedv(/Classifications/Actor/Jobs6/name, 'MakeDefined(ThisYear/Stand/Banen_'+/Classifications/Actor/Jobs6/name+', 0[Job]) * InStudiegebied', AdminDomain, Job);
+	}
+
+	container Buurt100m
+	: Descr = "De cel van 25 meter opgeteld per cel van 100 meter, de buurt van DUCA, en de typen als fractie van het land in het studiegebied. Alleen cellen met land in het studiegebied."
+	{
+		attribute<meter2>    Oppervlak_Raster (rdc_100m) := sum(Cel/Oppervlak, AdminDomain/rdc_100m_rel);
+		unit<UInt64>         Selectie                         := select_with_org_rel(Oppervlak_Raster > 0[meter2])
+		{
+			attribute<rdc_meter> Middelpunt             := rdc_100m/point[org_rel];
+			attribute<Float64>   X                      := PointCol(Middelpunt)[Float64];
+			attribute<Float64>   Y                      := PointRow(Middelpunt)[Float64];
+			attribute<meter2>    Oppervlak              := Oppervlak_Raster[org_rel];
+
+			attribute<Float32>   Gebouw                 := sum(Cel/Gebouw,  AdminDomain/rdc_100m_rel)[org_rel] / Oppervlak;
+			attribute<Float32>   Verhard                := sum(Cel/Verhard, AdminDomain/rdc_100m_rel)[org_rel] / Oppervlak;
+			attribute<Float32>   Water                  := sum(Cel/Water,   AdminDomain/rdc_100m_rel)[org_rel] / Oppervlak;
+			attribute<Float32>   Kaal                   := sum(Cel/Kaal,    AdminDomain/rdc_100m_rel)[org_rel] / Oppervlak;
+			attribute<Float32>   Groen                  := sum(Cel/Groen,   AdminDomain/rdc_100m_rel)[org_rel] / Oppervlak
+			, IntegrityCheck = "all(abs(Gebouw + Verhard + Water + this + Kaal - 1f) < 0.001f) && all(Gebouw >= 0f && Verhard >= 0f && Water >= 0f && this >= 0f && Kaal >= 0f)"
+			, Descr = "De controle hierop toetst dat de vijf typen samen het land vullen, zonder lege of negatieve waarden.";
+			attribute<Float32>   Kroon                  := sum(Cel/Kroon,   AdminDomain/rdc_100m_rel)[org_rel] / Oppervlak, IntegrityCheck = "all(this >= 0f && this <= 1.001f)";
+			attribute<Float32>   AandeelOntwikkelpakket := sum(Cel/Oppervlak * float32(Cel/IsOPCel), AdminDomain/rdc_100m_rel)[org_rel] / Oppervlak, Descr = "Het deel van het land waar de allocatie een ontwikkelpakket heeft ingericht en de verdeling dus uit de pakkettabel komt.";
+			attribute<Float32>   AandeelBebouwdGebied   := sum(Cel/Oppervlak * float32(/BaseData/Omgeving/BebouwdGebied/UrbanContour), AdminDomain/rdc_100m_rel)[org_rel] / Oppervlak, Descr = "Het deel van het land binnen het bestaand bebouwd gebied van het basisjaar, om de stedelijke cellen te kunnen kiezen.";
+
+			attribute<Float32>   GebouwMetHoogte        := sum(Cel/GebouwMetHoogte,  AdminDomain/rdc_100m_rel)[org_rel];
+			attribute<Float32>   GebouwHoogte           := GebouwMetHoogte > 0f ? sum(Cel/HoogteMaalGebouw, AdminDomain/rdc_100m_rel)[org_rel] / GebouwMetHoogte : null_f, Descr = "De gemiddelde gebouwhoogte in meters, gewogen naar voetafdruk, over de gebouwen waarvan de hoogte bekend is; leeg zonder zulke gebouwen.";
+			attribute<Float32>   AandeelGebouwMetHoogte := Gebouw > 0f ? min_elem(GebouwMetHoogte / (Gebouw * Oppervlak[Float32]), 1f) : null_f, Descr = "Het deel van de voetafdruk waarop GebouwHoogte rust; leeg zonder gebouw.";
+
+			attribute<Woning>    Woningen               := sum(Cel/Woningen,      AdminDomain/rdc_100m_rel)[org_rel];
+			attribute<Woning>    WoningenNieuw          := sum(Cel/WoningenNieuw, AdminDomain/rdc_100m_rel)[org_rel];
+			attribute<Persoon>   Inwoners               := sum(Cel/Inwoners,      AdminDomain/rdc_100m_rel)[org_rel];
+			attribute<Persoon>   InwonersNieuw          := sum(Cel/InwonersNieuw, AdminDomain/rdc_100m_rel)[org_rel];
+		}
+		container            Banen                       := for_each_nedv(/Classifications/Actor/Jobs6/name, 'sum(Cel/Banen/'+/Classifications/Actor/Jobs6/name+', AdminDomain/rdc_100m_rel)[Selectie/org_rel]', Selectie, Job), Descr = "De banen per sector van Classifications/Actor/Jobs6.";
+	}
+
+	container Write_Buurt100m
+	: StorageName = "=FileName_Buurt100m"
+	, StorageType = "gdalwrite.vect"
+	, Descr = "De tabel voor DUCA, een rij per cel van 100 meter met land in het studiegebied, als GeoParquet met het middelpunt van de cel als punt in RD-coordinaten. De fracties van gebouw, verhard, water,
+				groen en kaal tellen op tot een; de kroon ligt eroverheen. De gebouwhoogte is in meters. Woningen, inwoners en banen zijn aantallen in de cel; de banen per sector van Classifications/Actor/Jobs6."
+	{
+		attribute<rdc_meter> geometry       (Buurt100m/Selectie) := Buurt100m/Selectie/Middelpunt;
+		attribute<Float64>   X_RD           (Buurt100m/Selectie) := Buurt100m/Selectie/X;
+		attribute<Float64>   Y_RD           (Buurt100m/Selectie) := Buurt100m/Selectie/Y;
+		attribute<Float32>   Oppervlak_m2   (Buurt100m/Selectie) := Buurt100m/Selectie/Oppervlak[Float32];
+		attribute<Float32>   Gebouw         (Buurt100m/Selectie) := Buurt100m/Selectie/Gebouw;
+		attribute<Float32>   Verhard        (Buurt100m/Selectie) := Buurt100m/Selectie/Verhard;
+		attribute<Float32>   Water          (Buurt100m/Selectie) := Buurt100m/Selectie/Water;
+		attribute<Float32>   Groen          (Buurt100m/Selectie) := Buurt100m/Selectie/Groen;
+		attribute<Float32>   Kaal           (Buurt100m/Selectie) := Buurt100m/Selectie/Kaal;
+		attribute<Float32>   Kroon          (Buurt100m/Selectie) := Buurt100m/Selectie/Kroon;
+		attribute<Float32>   GebouwHoogte_m (Buurt100m/Selectie) := Buurt100m/Selectie/GebouwHoogte;
+		attribute<Float32>   AandeelGebouwMetHoogte (Buurt100m/Selectie) := Buurt100m/Selectie/AandeelGebouwMetHoogte;
+		attribute<Float32>   AandeelOntwikkelpakket (Buurt100m/Selectie) := Buurt100m/Selectie/AandeelOntwikkelpakket;
+		attribute<Float32>   AandeelBebouwdGebied (Buurt100m/Selectie) := Buurt100m/Selectie/AandeelBebouwdGebied;
+		attribute<Float32>   Woningen       (Buurt100m/Selectie) := Buurt100m/Selectie/Woningen[Float32];
+		attribute<Float32>   WoningenNieuw  (Buurt100m/Selectie) := Buurt100m/Selectie/WoningenNieuw[Float32];
+		attribute<Float32>   Inwoners       (Buurt100m/Selectie) := Buurt100m/Selectie/Inwoners[Float32];
+		attribute<Float32>   InwonersNieuw  (Buurt100m/Selectie) := Buurt100m/Selectie/InwonersNieuw[Float32];
+		attribute<Float32>   Banen_Industrie_energie (Buurt100m/Selectie) := Buurt100m/Banen/Industrie_energie[Float32];
+		attribute<Float32>   Banen_Bouw_installatie (Buurt100m/Selectie) := Buurt100m/Banen/Bouw_installatie[Float32];
+		attribute<Float32>   Banen_Logistiek_vervoer (Buurt100m/Selectie) := Buurt100m/Banen/Logistiek_vervoer[Float32];
+		attribute<Float32>   Banen_Detailhandel_consumentendiensten (Buurt100m/Selectie) := Buurt100m/Banen/Detailhandel_consumentendiensten[Float32];
+		attribute<Float32>   Banen_Zak_dienstverlening (Buurt100m/Selectie) := Buurt100m/Banen/Zak_dienstverlening[Float32];
+		attribute<Float32>   Banen_Overheid_kw_diensten (Buurt100m/Selectie) := Buurt100m/Banen/Overheid_kw_diensten[Float32];
+	}
+
+	parameter<String>  Generate           := 'Ready', ExplicitSuppliers = "Write_Buurt100m", Descr = "Schrijft de tabel voor DUCA. Op aanvraag: de tabel zit niet in de export van Indicatoren_T, zolang de proef met DUCA loopt (#857).";
+}

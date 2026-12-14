@@ -88,10 +88,11 @@ klopt ook over een jaar, een datum niet.
 
 De geschiedenis staat in het issue. Een pagina krijgt geen lijst van issues onderaan: zo'n lijst is
 een wijzigingslog in andere vorm, groeit bij elke wijziging en helpt niemand die wil weten hoe het
-model werkt. Waar een keuze rust op een afweging die een lezer wil kunnen nalezen, of op een besluit
-of afspraak van een andere partij (Deltares, PBL, de opdrachtgever, een landschapsteam), staat het
-hekje bij die zin, tussen haakjes. Niet bij elke zin en geen stapel hekjes in een zin; de tekst
-zelf draagt de redenering.
+model werkt. Een issuenummer staat alleen bij een zin die een besluit of afspraak van een andere
+partij beschrijft (Deltares, PBL, de opdrachtgever, een landschapsteam, een provincie), tussen
+haakjes, zodat een lezer die afspraak kan nalezen. Bij een eigen afweging staat geen nummer: de
+tekst zelf draagt de redenering. Een telling van issuenummers op de wiki meet dus niet of de wiki
+bij is, eerder hoe hij niet moet (2026-11-30).
 
 De toets per zin: staat hier een tijdstip, een vorige versie of een vergelijking met vroeger? Dan
 hoort de zin in het issue en niet op de pagina, of hij moet herschreven worden tot een uitspraak
@@ -129,7 +130,8 @@ scheidingsteken in lijstregels; dat is layout en geen prozapunctuatie, laat die 
 Geen persoonsnamen. Verwijs naar de organisatie: Deltares, PBL, Object Vision, VU. De wiki is
 openbaar, net als de repo.
 
-Verwijs naar issues met een hekje, dus #634, zodat GitHub de koppeling legt.
+Verwijs naar een issue, waar dat volgens Naslag, geen logboek mag, met een hekje, dus #634, zodat
+GitHub de koppeling legt.
 
 ## De wiki loopt achter op de code
 
@@ -138,7 +140,7 @@ Dat is de normale toestand, niet de uitzondering. De code verandert dagelijks, d
 Bij een verschil is de code leidend voor wat er werkelijk is gerekend. Werk de pagina bij zodra je
 het verschil vaststelt; dat is goedkoper dan het onthouden. Maar bijwerken is herschrijven, niet
 aanvullen: de alinea gaat opnieuw alsof de nieuwe werking er altijd was, en het issue dat de
-verandering bracht staat hooguit als hekje bij de zin die de keuze beschrijft. Een kader of een zin met
+verandering bracht staat er niet bij, tenzij de zin een afspraak met een andere partij beschrijft. Een kader of een zin met
 "sinds" erbij zetten is de vorm die van de wiki een logboek maakt; zie Naslag, geen logboek.
 
 Twee vormen die vaak voorkomen. Een parametertabel die een waarde noemt die inmiddels anders staat,

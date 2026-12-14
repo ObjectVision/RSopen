@@ -9,28 +9,39 @@
 //
 // Bevat de sub-items: SectorxSubsectoren, Src.
 //
+// Onderdeel: Dichtheid en ontwikkelpakketten
+// Herkomst: data via SourceData/Water; kennis en rekenregels: expert judgement PBL
+//
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 Template DichtheidZichtjaar_T
 : Descr = "Berekent de dichtheden waarmee actoren en objecten in een bepaald zichtjaar worden toegewezen. Per sector en subsector wordt een dichtheid afgeleid, die deels is gebaseerd op de waargenomen dichtheid in het basisjaar en 
-	deels op tijdsafhankelijke aanpassingen (zoals de groei van het ruimtebeslag per baan in nijverheid en logistiek). Wordt aangeroepen per zichtjaar."
+	deels op aanpassingen per variant (zoals de kantoorcoefficient). Geeft ook de parameters van de regel voor de banen in bestaande werkcellen (Werkdichtheid, #926). Wordt aangeroepen per zichtjaar."
 {
 	//
 	parameter<Time/Zichtjaar> id;
 	//
 	
-	parameter<String>    Zichtjaar_name     := Time/Zichtjaar/name[id];
-	parameter<String>    Zichtjaar_PrevName := Time/Zichtjaar/PrevName[id];
-	parameter<YearRange> YearRange_rel      := Time/Zichtjaar/YearRange_rel[id];
-	parameter<YearRange> PrevYearRange_rel  := Time/Zichtjaar/PrevYearRange_rel[id];
-	parameter<Jaar>      AantalJarenWerkGroeiAanpassing := /ModelParameters/AlleenEindjaar && YearRange_rel > ModelParameters/Werken/Groeifactor/JaarVanafWaarGeenWerkdichtheidMeerAangepastWordt
-														? ModelParameters/Werken/Groeifactor/Groeifactor_WanneerToepassen * (ModelParameters/Werken/Groeifactor/JaarVanafWaarGeenWerkdichtheidMeerAangepastWordt - PrevYearRange_rel)[Jaar] //ook hier de 0.5-factor, anders verdunt AlleenEindjaar ~2x sterker dan sequentieel (#591)
-														: YearRange_rel > ModelParameters/Werken/Groeifactor/JaarVanafWaarGeenWerkdichtheidMeerAangepastWordt 
-															? 0[jaar] 
-															: ModelParameters/Werken/Groeifactor/Groeifactor_WanneerToepassen * (YearRange_rel - PrevYearRange_rel)[Jaar];
+	parameter<String>    Zichtjaar_name                 := Time/Zichtjaar/name[id];
+	parameter<String>    Zichtjaar_PrevName             := Time/Zichtjaar/PrevName[id];
+	parameter<YearRange> YearRange_rel                  := Time/Zichtjaar/YearRange_rel[id];
+	parameter<YearRange> PrevYearRange_rel              := Time/Zichtjaar/PrevYearRange_rel[id];
+	parameter<Jaar>      JarenSindsBasisjaar            := (YearRange_rel - ModelParameters/Model_StartYear)[Jaar], Descr = "De jaren van het basisjaar tot dit zichtjaar.";
+	parameter<Jaar>      JarenSindsBasisjaar_Vorig      := (PrevYearRange_rel - ModelParameters/Model_StartYear)[Jaar], Descr = "De jaren van het basisjaar tot het vorige zichtjaar; nul in het eerste zichtjaar.";
+
+	container Werkdichtheid
+	: Descr = "De parameters van de regel voor de banen in bestaande werkcellen voor deze variant (ModelParameters/Werken/Groeifactor, #926). De regel zelf staat in Templates/Allocatie/Zichtjaar_T,
+				StateVoorAllocatie/Werkdichtheid, omdat hij de groei van de claim per regio van werken nodig heeft."
+	{
+		container          Verlies := for_each_nedv(Actor/Jobs6/name, 'float32(VariantParameters/VariantK/VerliesWerkdichtheid_'+Actor/Jobs6/name+'[VariantParameters/VariantK/V/'+Variant_name+'] * 1[Jaar]) * DeelVerlies', void, Float32), Descr = "Het gemiddelde verlies per jaar bij nul groei over de jaren van het vorige tot dit zichtjaar, per subsector voor deze variant: de waarde uit VariantK maal DeelVerlies. De regel rekent elk jaar met dit gemiddelde; dat benadert het product van de factoren per jaar.";
+		parameter<Float32> Opvang  := = 'VariantParameters/VariantK/OpvangWerkdichtheid[VariantParameters/VariantK/V/'+Variant_name+']', Descr = "Het deel van de groei van de claim dat bestaande werkcellen opvangen, voor deze variant.";
+		parameter<Float32> Jaren   := float32((JarenSindsBasisjaar - JarenSindsBasisjaar_Vorig) / 1[Jaar]), Descr = "De jaren sinds het vorige zichtjaar, in het eerste zichtjaar sinds het basisjaar.";
+		parameter<Float32> JarenTotNul := float32((ModelParameters/Werken/Groeifactor/JaarVerliesNul - ModelParameters/Model_StartYear)[Jaar] / 1[Jaar]), Descr = "De jaren van het basisjaar tot het jaar waarin Verlies nul is (ModelParameters/Werken/Groeifactor/JaarVerliesNul).";
+		parameter<Float32> DeelVerlies := JarenTotNul > 0f ? (sqr(JarenTotNul - min_elem(float32(JarenSindsBasisjaar_Vorig / 1[Jaar]), JarenTotNul)) - sqr(JarenTotNul - min_elem(float32(JarenSindsBasisjaar / 1[Jaar]), JarenTotNul))) / (2f * JarenTotNul * Jaren) : 0f, Descr = "Het deel van Verlies uit het basisjaar dat geldt, gemiddeld over de jaren van het vorige tot dit zichtjaar, als dat deel lineair daalt van 1 in het basisjaar tot 0 in JaarVerliesNul en daarna 0 blijft.";
+	}
 
 
-	container SectorxSubsectoren := 
+	container            SectorxSubsectoren             :=
 		for_each_ne(
 			Sector/xSubsector/name
 			, 'Templates/Densities/SectorxSubsector_T('+string(id(Sector/xSubsector))+'[Sector/xSubsector], AllocDomain)'
@@ -43,47 +54,47 @@ Template DichtheidZichtjaar_T
 			container Subsectoren := for_each_nedv(Actor/Jobs6/name, 'MakeDefined(Banen_perHa/Subsectoren/'+Actor/Jobs6/name+',0f)', AllocDomain, Job_ha);
 			
 			container PandFootprint_perJob
-			: Descr = "Pandvoetafdruk in m2 per baan per subsector. Wordt elk zichtjaar verhoogd met (1 + Groeifactor * AantalJarenWerkGroeiAanpassing) ten opzichte van het vorige zichtjaar. De groeifactor is gebaseerd op de waargenomen jaarlijkse stijging van het ruimtebeslag per baan tussen 1996 en 2019."
+			: Descr = "Pandvoetafdruk in m2 per baan per subsector voor nieuwe werkcellen: die van het basisjaar, doorgegeven van zichtjaar naar zichtjaar (#926)."
 			{
-				container Src := = iif(id > 0[Time/Zichtjaar], Zichtjaar_PrevName+'/Src/Werken/PandFootprint_perJob/Subsectoren0', 'Basisjaar/PandFootprint_perJob'); //keten loopt via Subsectoren0 (zonder kantoor-override), anders compoundt de eenmalige m2BVO_job_Kantoor_groeifactor elk zichtjaar (#590)
+				container Src          := = iif(id > 0[Time/Zichtjaar], Zichtjaar_PrevName+'/Src/Werken/PandFootprint_perJob/Subsectoren0', 'Basisjaar/PandFootprint_perJob'); //keten loopt via Subsectoren0 (zonder kantoor-override), anders compoundt de eenmalige Kantoorcoefficient_Groeifactor elk zichtjaar (#590)
 				
-				container Subsectoren0 := 
+				container Subsectoren0 :=
 					for_each_nedv(
 						Actor/Jobs6/name
-						, '(Src/'+Actor/Jobs6/name+' * (1f + (VariantParameters/VariantK/Groeifactor_'+Actor/Jobs6/name+'[VariantParameters/VariantK/V/'+Variant_name+'] * AantalJarenWerkGroeiAanpassing)))'
+						, 'Src/'+Actor/Jobs6/name
 						, AllocDomain
 						, m2PandFootprint_job
-				), Descr = "Pandvoetafdruk per baan per subsector, met de variantspecifieke groeifactor lineair toegepast op het aantal jaren sinds het vorige zichtjaar.";
+				), Descr = "Pandvoetafdruk per baan per subsector, die van het vorige zichtjaar.";
 
 				container Subsectoren := Subsectoren0
 				{
-					attribute<m2PandFootprint_job> Zak_dienstverlening (AllocDomain) := = 'Subsectoren0/Zak_dienstverlening * (1f + (VariantParameters/VariantK/m2BVO_job_Kantoor_groeifactor[VariantParameters/VariantK/V/'+Variant_name+']))', Descr = "Spiegel van de kantoor-override in Job_Perm2PandFootprint/Subsectoren, zodat de pandfootprint per gealloceerde kantoorbaan consistent is met de banendichtheid (#590). Eenmalige factor t.o.v. het basisjaar; de zichtjaar-keten loopt via Subsectoren0.";
+					attribute<m2PandFootprint_job> Zak_dienstverlening (AllocDomain) := = 'Subsectoren0/Zak_dienstverlening * (1f + (VariantParameters/VariantK/Kantoorcoefficient_Groeifactor[VariantParameters/VariantK/V/'+Variant_name+']))', Descr = "Spiegel van de kantoor-override in Job_Perm2PandFootprint/Subsectoren, zodat de pandfootprint per gealloceerde kantoorbaan consistent is met de banendichtheid (#590). Eenmalige factor t.o.v. het basisjaar; de zichtjaar-keten loopt via Subsectoren0.";
 				}
 			}
 			
 			container Job_Perm2PandFootprint
-			: Descr = "Banen per m2 pandvoetafdruk, ofwel de inverse van PandFootprint_perJob. Wordt los uitgerekend omdat zakelijke dienstverlening hier een afwijkende groeifactor krijgt (m2BVO_job_Kantoor_groeifactor) die de juist afnemende ruimtevraag per kantoorbaan reflecteert."
+			: Descr = "Banen per m2 pandvoetafdruk, ofwel de inverse van PandFootprint_perJob. Wordt los uitgerekend omdat zakelijke dienstverlening hier een afwijkende groeifactor krijgt (Kantoorcoefficient_Groeifactor) die de juist afnemende ruimtevraag per kantoorbaan reflecteert."
 			{
-				container Src := = iif(id > 0[Time/Zichtjaar], Zichtjaar_PrevName+'/Src/Werken/Job_Perm2PandFootprint/Subsectoren0', 'Basisjaar/Job_Perm2PandFootprint'); //keten loopt via Subsectoren0 (zonder kantoor-override), anders compoundt de eenmalige m2BVO_job_Kantoor_groeifactor elk zichtjaar (#590)
+				container Src          := = iif(id > 0[Time/Zichtjaar], Zichtjaar_PrevName+'/Src/Werken/Job_Perm2PandFootprint/Subsectoren0', 'Basisjaar/Job_Perm2PandFootprint'); //keten loopt via Subsectoren0 (zonder kantoor-override), anders compoundt de eenmalige Kantoorcoefficient_Groeifactor elk zichtjaar (#590)
 				
-				container Subsectoren0 := //uitkomst in job/m2, factor gaat over groei m2/job. Src=job/m2
-					for_each_nedv(
-						Actor/Jobs6/name 
-						, '1f / ((1f / Src/'+Actor/Jobs6/name+') * (1f + (VariantParameters/VariantK/Groeifactor_'+Actor/Jobs6/name+'[VariantParameters/VariantK/V/'+Variant_name+'] * AantalJarenWerkGroeiAanpassing)))'
-						, AllocDomain
-						, job_m2PandFootprint
-					), Descr = "Banen per m2 per subsector. De groeifactor gaat over de groei van m2 per baan; deze wordt hier omgedraaid zodat de uitkomst in baan per m2 staat.";
+				container Subsectoren0 :=
+				                          for_each_nedv(
+				                              Actor/Jobs6/name
+				                              , 'Src/'+Actor/Jobs6/name
+				                              , AllocDomain
+				                              , job_m2PandFootprint
+				                          ), Descr = "Banen per m2 per subsector, die van het vorige zichtjaar.";
 
 				container Subsectoren := Subsectoren0
 				{
-					attribute<job_m2PandFootprint> Zak_dienstverlening (AllocDomain) := = '1f / ((1f / Subsectoren0/Zak_dienstverlening) * (1f + (VariantParameters/VariantK/m2BVO_job_Kantoor_groeifactor[VariantParameters/VariantK/V/'+Variant_name+'])))', Descr = "Overschrijft de standaardwaarde voor zakelijke dienstverlening met een eigen groeifactor (m2BVO_job_Kantoor_groeifactor). De kantorenliteratuur en empirische data laten zien dat het ruimtebeslag per kantoorbaan over de tijd afneemt in plaats van toeneemt.";
+					attribute<job_m2PandFootprint> Zak_dienstverlening (AllocDomain) := = '1f / ((1f / Subsectoren0/Zak_dienstverlening) * (1f + (VariantParameters/VariantK/Kantoorcoefficient_Groeifactor[VariantParameters/VariantK/V/'+Variant_name+'])))', Descr = "Overschrijft de standaardwaarde voor zakelijke dienstverlening met een eigen groeifactor (Kantoorcoefficient_Groeifactor). De kantorenliteratuur en empirische data laten zien dat het ruimtebeslag per kantoorbaan over de tijd afneemt in plaats van toeneemt.";
 				}
 			}
 			
 			container Banen_perHa
 			: Descr = "Banen per hectare per subsector. Berekend door banen per m2 pandvoetafdruk te vermenigvuldigen met de pandvoetafdruk per hectare uit het basisjaar."
 			{
-				container Subsectoren0 := 
+				container Subsectoren0 :=
 					for_each_nedv(
 						Actor/Jobs6/name
 						, 'Job_Perm2PandFootprint/Subsectoren/'+Actor/Jobs6/name+' * Basisjaar/PandFootprint_perHa/'+Actor/Jobs6/name+'/result'
@@ -91,7 +102,7 @@ Template DichtheidZichtjaar_T
 						, Job_ha
 				);
 
-				container Subsectoren := Subsectoren0, Descr = "Sinds #770 zonder de potentieelvloer voor bestaande kantoorcellen van #668. Die vloer is een celgrootheid en staat nu per cel van 25 meter in PotentieleStates/PerSectorxSubsector_T/Vloer, waar de saldotoets en de allocatie hem lezen. Op de hectare gezet smeerde hij de werkstand van de dominante cellen over de hele hectare uit, zodat een pandcel met 100 banen een potentieel van 28,6 kreeg en de saldotoets per cel nooit haalde.";
+				container Subsectoren  := Subsectoren0, Descr = "Sinds #770 zonder de potentieelondergrens voor bestaande kantoorcellen van #668. Die ondergrens is een celgrootheid en staat nu per cel van 25 meter in PotentieleStates/PerSectorxSubsector_T/Ondergrens, waar de saldotoets en de allocatie hem lezen. Op de hectare gezet smeerde hij de werkstand van de dominante cellen over de hele hectare uit, zodat een pandcel met 100 banen een potentieel van 28,6 kreeg en de saldotoets per cel nooit haalde.";
 			}
 			
 			container Basisjaar := /BaseData/StartState/StateBasisjaar/State/Werken
@@ -108,7 +119,7 @@ Template DichtheidZichtjaar_T
 			container Subsectoren
 			{
 				attribute<MW_ha> Totaal (AllocDomain) :=
-					VariantK/ZonCombinerenMetBestaandGroen[Variant_rel] && /SourceData/Grondgebruik/BBG/dominant/Per_AllocDomain/IsGroen 
+					VariantK/ZonCombinerenMetBestaandGroen[Variant_rel] && /BaseData/Grondgebruik/BBG/dominant/Per_AllocDomain/IsGroen 
 						? const(ModelParameters/Zon/Vermogen_ha[MW_ha], AllocDomain) * ModelParameters/Zon/FractieVermogenHaIndienZonCombinerenMetBestaandGroen 
 						: const(ModelParameters/Zon/Vermogen_ha[MW_ha], AllocDomain);
 			}
@@ -119,8 +130,7 @@ Template DichtheidZichtjaar_T
 		{
 			container Subsectoren
 			{
-				attribute<meter3_ha> Totaal (AllocDomain) := sum(/BaseData/Suitabilities/Waterberging/Diepte * AdminDomain/NrMeter2PerCell, AdminDomain/AllocDomain_rel) / AllocDomain/NrHaPerCell
-				, Descr = "Leest de bergbare waterschijf en niet SourceData/Water/Dieptekaart rechtstreeks, zodat de bovengrens ModelParameters/Waterberging/Maximum_Waterschijf hier en in de geschiktheid dezelfde is. Cellen boven die grens tellen niet mee: sum negeert de null. Zie #665. Sinds #770 leest de potentiele stand deze hectaredichtheid niet meer: PotentieleStates/PerSectorxSubsector_T/Potentieel neemt voor waterberging de waterschijf van de cel zelf maal 625 m2. Dit item blijft staan als dichtheid per hectare voor wie die wil zien.";
+				attribute<meter3_ha> Totaal (AllocDomain) := sum(/BaseData/Suitabilities/Waterberging/Diepte * AdminDomain/NrMeter2PerCell, AdminDomain/AllocDomain_rel) / AllocDomain/NrHaPerCell, Descr = "Leest de bergbare waterschijf en niet SourceData/Water/Dieptekaart rechtstreeks, zodat de bovengrens ModelParameters/Waterberging/Maximum_Waterschijf hier en in de geschiktheid dezelfde is. Cellen boven die grens tellen niet mee: sum negeert de null. Zie #665. Sinds #770 leest de potentiele stand deze hectaredichtheid niet meer: PotentieleStates/PerSectorxSubsector_T/Potentieel neemt voor waterberging de waterschijf van de cel zelf maal 625 m2. Dit item blijft staan als dichtheid per hectare voor wie die wil zien.";
 			}
 		}
 	}

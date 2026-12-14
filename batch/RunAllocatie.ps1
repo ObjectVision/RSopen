@@ -1,6 +1,6 @@
 <#
 ================================================================================================
- Run2120.ps1: de productierun van RSopen NL2120, van de basisdata tot en met zichtjaar 2120
+ RunAllocatie.ps1: de modelrun van RSopen, van de basisdata tot en met het laatste zichtjaar
 ================================================================================================
 
  WAT DIT SCRIPT DOET
@@ -14,13 +14,13 @@
 
  HOE START JE HET (vanuit een PowerShell-venster in de map batch)
    Volledige reeks, alles opnieuw, twee varianten:
-       .\Run2120.ps1 -Varianten BAU,NbSGenuanceerd
+       .\RunAllocatie.ps1 -Varianten BAU,NbSGenuanceerd
    Basisdata en variantdata staan er al, alleen alloceren:
-       .\Run2120.ps1 -Varianten BAU -SkipBasedata -SkipVariantData
+       .\RunAllocatie.ps1 -Varianten BAU -SkipBasedata -SkipVariantData
    Hervatten na een fout, bij een stap uit status.tsv (de naam staat in de kolom stap):
-       .\Run2120.ps1 -Varianten BAU -SkipBasedata -SkipVariantData -StartBij allocatie-BAU-Y2070
+       .\RunAllocatie.ps1 -Varianten BAU -SkipBasedata -SkipVariantData -StartBij allocatie-BAU-Y2070
    Landbouwronde over bestaande standen (BAU2 na BAU, met de stedelijke stand overgenomen):
-       .\Run2120.ps1 -Varianten BAU2 -SkipBasedata -AlleenLandbouw
+       .\RunAllocatie.ps1 -Varianten BAU2 -SkipBasedata -AlleenLandbouw
    Het script stopt bij de eerste stap die misgaat en zegt welke. Elke stap heeft een eigen log
    in de logmap en een regel in status.tsv.
 
@@ -30,10 +30,16 @@
       de standaardwaarde uit het blok param() hieronder.
       -Exe            GeoDmsRun.exe van de geinstalleerde GeoDMS. Niet de build uit Visual Studio:
                       die wordt opnieuw gecompileerd terwijl een reeks loopt.
-      -Cfg            De configuratie, cfg\main.dms van de werkkopie waarmee je rekent.
-      -LocalData      Waar de uitvoer staat. Standaard C:\LocalData\<naam van de werkkopie>; het script
-                      zet de omgevingsvariabele LocalDataProjDir bewust NIET, GeoDMS leidt dit pad
-                      zelf af uit de registersleutel LocalDataDir plus de mapnaam boven cfg.
+      -Cfg            De configuratie, cfg\main.dms van de werkkopie waarmee je rekent. Standaard die
+                      van de werkkopie waarin dit script staat. Het script heette tot 11 november 2026
+                      Run2120.ps1; op een tak die main sindsdien niet binnenhaalde heet het nog zo.
+      -LocalData      Waar de uitvoer staat. Dat kan alleen de map zijn die GeoDMS zelf afleidt: de
+                      registersleutel LocalDataDir plus de mapnaam boven cfg, op OVSRV08 dus
+                      C:\LocalData\<naam van de werkkopie>. Leeg laten geeft die map. Het script verlegt hem
+                      niet: GeoDMS leest de omgevingsvariabele LocalDataProjDir niet, en het script zet hem
+                      dus ook niet. Een andere map laat het script voor de eerste GeoDmsRun stoppen, met
+                      beide paden in de melding (ObjectVision/RSopen#911). Een eigen LocalData krijg je met
+                      een werkkopie die zo heet.
       -Scenario       Het WLO-scenario, standaard WLO_hoog. Casusnamen worden <scenario>_<variant>.
       -Varianten      Welke varianten, als lijst: -Varianten BAU,BAU2,NbSGenuanceerd. De namen
                       staan in cfg\main\VariantParameters\VariantK.dms, kolom name.
@@ -46,27 +52,44 @@
                       basedata-allocatie, de naam in een status.tsv van voordat Run1, Run2 en Run3
                       elk een eigen stap kregen, begint bij basedata-run1; basedata-claims, de losse
                       claimstap van voor 6 oktober 2026, begint bij basedata-run3, dat de claims nu
-                      schrijft. Een naam die geen stap van de reeks is, laat het script aan het eind
+                      schrijft; basedata-groen, -water en -bruin beginnen bij basedata-bgt-oppervlak.
+                      Een naam die geen stap van de reeks is, laat het script aan het eind
                       stoppen met een fout.
       -HerbouwBasedata  Bevestigt dat je de basisdata opnieuw maakt terwijl er al standen staan.
                       Zonder deze schakelaar weigert het script dat, omdat vroege en late zichtjaren
                       dan met verschillende invoer zouden rekenen.
-      -ZonderIndicatorBasedata  Slaat WriteBasedata/Generate_Run4_IndicatorenData over. Run4 volgt de
-                      indicatordomeinen van de projectlijn (ModelParameters/Indicatoren/Domein) maar kent geen
-                      fingerprint, dus zonder deze schakelaar rekent elke basedatastap de BGT-oppervlakken
-                      opnieuw; gebruik hem als die er al staan. RunIndicatoren.ps1 toetst of ze er zijn.
+      -ZonderIndicatorBasedata  Slaat Run4 over: de BGT-oppervlakken groen, water en bruin en
+                      WriteBasedata/Generate_Run4_IndicatorenData. Run4 volgt de indicatordomeinen van de
+                      projectlijn (ModelParameters/Indicatoren/Domein); de kaarten hebben een fingerprint, dus
+                      zonder deze schakelaar maakt een basedatastap alleen wat ontbreekt of verouderd is.
+                      RunIndicatoren.ps1 toetst of ze er zijn.
       -AlleenLandbouw Bevestigt dat alleen de landbouw alloceert. Hoort samen met de schakelaar
                       OntkoppelStedelijkeKlasses op TRUE (zie B); het script toetst dat.
       -DiagnoseNaZichtjaar  Na welke zichtjaren het diagnoseharnas meedraait (ongeveer acht
                       minuten per zichtjaar per variant), plus een keer per variant de
                       basisjaarcontroles. Leeg is nooit.
+      -WaakhondMinuten  Na hoeveel minuten zonder teken van leven het script een GeoDmsRun als
+                      vastgelopen stopt, standaard 15; 0 zet de waakhond uit. Zie ALS HET MISGAAT.
+      -HerhalingenNaVastlopen  Hoe vaak het script een stap die de waakhond stopte opnieuw start voordat
+                      de reeks stopt, standaard 1; 0 stopt de reeks meteen. Een stap die de
+                      geheugenrem stopte, start het niet opnieuw.
+      -RijSoort       landelijk of regionaal, voor de gedeelde rij van zware runs op de machine (zie
+                      Waakhond.ps1): een landelijke stap start niet naast een andere landelijke run, en
+                      naast een landelijke loopt hooguit een regionale. Standaard regionaal als
+                      ModelParameters/StudyArea een ander gebied dan Nederland is, anders landelijk.
+      -RijPiekGB      Het eigen geheugen dat een stap op zijn hoogst gebruikt, in GB. Elke stap wacht tot
+                      die piek naast de lopende runs onder het budget van de rij past. Standaard 350 voor
+                      landelijk en 50 voor regionaal, met marge boven de zwaarste allocaties die in november
+                      2026 op OVSRV08 gemeten zijn. Te laag laat runs naast elkaar starten die samen niet
+                      passen en laat de geheugenrem een stap stoppen die meer dan 25 procent boven
+                      deze piek komt (zie ALS HET MISGAAT); te hoog laat ze onnodig wachten.
+      -RijMap         Alleen voor een toets: een andere map dan de gedeelde rij van de machine.
 
    B. Schakelaars in de configuratie die dit script NIET zet maar waar de run wel van afhangt.
       Loop ze na voordat je start; ze staan in cfg\main\ModelParameters.dms tenzij anders vermeld.
       OntkoppelStedelijkeKlasses   FALSE voor een volle reeks. TRUE laat alleen de landbouw
                                    alloceren en neemt wonen en werken uit bestaande standtifs.
       ExotenActief                 (ModelParameters\Landbouw.dms) Of de exotische gewassen meedoen.
-      AlleenEindjaar               Alleen voor debuggen; in een productierun FALSE.
       SectorAllocRegio             De tabel met sectoren die alloceren. Een sector aan- of
                                    uitzetten verandert het SS-nummer in alle bestandsnamen, en
                                    daarmee zijn bestaande standen onbruikbaar.
@@ -89,14 +112,30 @@
    Ontbreekt er basisdata, dan zegt het script welke WriteBasedata-stap die maakt.
    Draai nooit twee GeoDmsRun-processen tegelijk op dezelfde LocalData: ze botsen op bestanden
    die ze allebei openen, en het log zegt dan "being used by another process" of blijft stil.
+   Een GeoDmsRun kan ook vastlopen zonder ooit te eindigen. Daarom kijkt een waakhond elke minuut
+   of het proces nog leeft: groeit het log, of leest of schrijft het proces bytes of maakt het een
+   paginafout. Blijft dat -WaakhondMinuten lang uit, dan stopt het script het proces op zijn PID,
+   zet het een [E]-regel met de reden onder het log van de stap en start het de stap opnieuw, met
+   een eigen log, -HerhalingenNaVastlopen keer. Loopt hij dan nog vast, dan stopt de reeks zoals bij
+   elke andere fout. Een meting (diagnose) mag ook vastlopen; de reeks loopt dan door. Hervat met
+   -StartBij bij de vastgelopen stap.
+   Staat een stap op 'wacht', dan past hij niet in de gedeelde rij (zie -RijPiekGB); de regel zegt
+   waarom en wie er voor gaan. De wachttijd telt niet mee in de seconden van status.tsv.
+   Een geheugenrem meet elke vijf seconden het eigen geheugen van de GeoDmsRun en de commit van de
+   machine. Komt het eigen geheugen meer dan 25 procent boven -RijPiekGB, of komt de machine boven
+   540 GB commit terwijl deze stap van de runs in de rij het verst boven zijn claim zit, dan stopt
+   hij het proces op zijn PID en zet hij een [E]-regel met de reden onder het log van de stap (de
+   regels en de drempels staan in Waakhond.ps1). Zo'n stap start het script niet opnieuw: de reeks
+   stopt, behalve na een meting. Geef de stap een hogere -RijPiekGB als hij echt zoveel nodig heeft,
+   en hervat met -StartBij.
 ================================================================================================
 #>
 [CmdletBinding()]
 param(
-    [string]   $Exe        = 'C:\Program Files\ObjectVision\GeoDms20.23.1.m\GeoDmsRun.exe',
-    [string]   $Cfg        = 'C:\ProjDir\RSopen_NL2120_productie\cfg\main.dms',
-    [string]   $LocalData  = 'C:\LocalData\RSopen_NL2120_productie',
-    [string]   $LogDir     = 'C:\ProjDir\RSopen_NL2120_productie\batch\log\run2120',
+    [string]   $Exe        = 'C:\Program Files\ObjectVision\GeoDms20.31.0.m\GeoDmsRun.exe',
+    [string]   $Cfg        = (Join-Path (Split-Path $PSScriptRoot -Parent) 'cfg\main.dms'),
+    [string]   $LocalData  = '',
+    [string]   $LogDir     = (Join-Path $PSScriptRoot 'log\runallocatie'),
     [string]   $Scenario   = 'WLO_hoog',
     [string[]] $Varianten  = @('BAU','BAU2'),
     [string[]] $Zichtjaren = @(),
@@ -106,7 +145,15 @@ param(
     [string]   $StartBij   = '',
     [switch]   $HerbouwBasedata,
     [switch]   $AlleenLandbouw,
-    [switch]   $ZonderIndicatorBasedata
+    [switch]   $ZonderIndicatorBasedata,
+    [int]      $WaakhondMinuten = 15,
+    [int]      $HerhalingenNaVastlopen = 1,
+    # ModelParameters/StudyArea uit de tekst, zoals de functies hieronder de configuratie lezen. Is hij niet te
+    # lezen, dan landelijk: liever onnodig wachten dan naast een andere landelijke run starten.
+    [ValidateSet('landelijk','regionaal')]
+    [string]   $RijSoort   = $(if ((Get-Content (Join-Path (Split-Path $Cfg -Parent) 'main\ModelParameters.dms') -Raw -ErrorAction SilentlyContinue) -match "(?m)^\s*parameter<String>\s+StudyArea\s*:=\s*'(?!Nederland')") { 'regionaal' } else { 'landelijk' }),
+    [double]   $RijPiekGB  = $(if ($RijSoort -eq 'landelijk') { 350 } else { 50 }),
+    [string]   $RijMap     = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -131,12 +178,18 @@ if (-not (Test-Path $status)) {
 # tot 6 oktober 2026 een eigen naam, basedata-claims; die claims schrijft nu Run3.
 if ($StartBij -eq 'basedata-allocatie') { $StartBij = 'basedata-run1' }
 if ($StartBij -eq 'basedata-claims')    { $StartBij = 'basedata-run3' }
+# basedata-groen, -water en -bruin, op 1 december 2026 drie stappen, zijn nu samen basedata-bgt-oppervlak (#884).
+if ($StartBij -in 'basedata-groen', 'basedata-water', 'basedata-bruin') { $StartBij = 'basedata-bgt-oppervlak' }
 $script:Overgeslagen = ($StartBij -ne '')
 
 function Write-Regel([string]$Tekst) {
     $t = (Get-Date -Format 'HH:mm:ss')
     Write-Host "[$t] $Tekst"
 }
+
+# Invoke-GeoDmsRun: GeoDmsRun met een plek in de gedeelde rij en een waakhond op voortgang, zie Waakhond.ps1.
+. (Join-Path $PSScriptRoot 'Waakhond.ps1')
+if (-not $LocalData) { $LocalData = Get-GeoDmsLocalData $Cfg }
 
 function Invoke-Stap {
     # NietFataal is voor stappen die meten en niets produceren waar een latere stap op leunt.
@@ -151,29 +204,40 @@ function Invoke-Stap {
         else { Write-Regel "overslaan : $Stap"; return }
     }
 
-    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
     $safe  = ($Stap -replace '[\\/:*?"<>|]', '_')
-    $log   = Join-Path $LogDir "$stamp`_$safe.log"
+    # Een stap die de waakhond als vastgelopen stopt, start het script nog HerhalingenNaVastlopen keer opnieuw, elk met een eigen
+    # log, voordat de reeks stopt: op 11 november 2026 liep een allocatie die twee uur vastzat bij herhaling in negen minuten door.
+    # Een stap die de geheugenrem stopt, start het niet opnieuw.
+    for ($poging = 0; $true; $poging++) {
+        $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+        $log   = Join-Path $LogDir "$stamp`_$safe.log"
 
-    Write-Regel "start     : $Stap"
-    $sw = [Diagnostics.Stopwatch]::StartNew()
-    # Meerdere items in een aanroep werkt GeoDmsRun na elkaar af in een proces, maar alleen voor items
-    # die elkaars bestanden niet lezen: GeoDMS bindt een te lezen bestand wanneer het de configuratie
-    # laadt, dus wat een item schrijft is voor een volgend item in hetzelfde proces niet te lezen.
-    & $Exe "/L$log" '/S1' '/S2' '/S3' $Cfg @Item 2>&1 | Out-Null
-    $code = $LASTEXITCODE
-    $sw.Stop()
-    $sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+        Write-Regel "start     : $Stap"
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        # Meerdere items in een aanroep werkt GeoDmsRun na elkaar af in een proces, maar alleen voor items
+        # die elkaars bestanden niet lezen: GeoDMS bindt een te lezen bestand wanneer het de configuratie
+        # laadt, dus wat een item schrijft is voor een volgend item in hetzelfde proces niet te lezen.
+        $run  = Invoke-GeoDmsRun -Exe $Exe -Argumenten (@("/L$log", '/S1', '/S2', '/S3', $Cfg) + $Item) -Log $log -WaakhondMinuten $WaakhondMinuten `
+                    -RijPiekGB $RijPiekGB -RijSoort $RijSoort -RijWat "RunAllocatie $Stap" -RijMap $RijMap
+        $code = $run.Code
+        $sw.Stop()
+        $sec = [math]::Round($sw.Elapsed.TotalSeconds - $run.Wacht, 1)
 
-    "{0}`t{1}`t{2}`t{3}`t{4}" -f (Get-Date -Format 's'), $Stap, ($Item -join ' '), $code, $sec |
-        Add-Content $status -Encoding UTF8
+        "{0}`t{1}`t{2}`t{3}`t{4}" -f (Get-Date -Format 's'), $Stap, ($Item -join ' '), $code, $sec |
+            Add-Content $status -Encoding UTF8
+
+        # Een stap die de waakhond of de geheugenrem stopte, heeft zijn reden als [E]-regel onder zijn log (Waakhond.ps1). Alleen een
+        # vastgelopen stap start opnieuw: een stap die de rem stopte, groeit bij herhaling weer tot dezelfde grens.
+        if ($run.Gestopt -ne 'vastgelopen' -or $poging -ge $HerhalingenNaVastlopen) { break }
+        Write-Regel "VASTGELOPEN: $Stap, het script start de stap opnieuw ($($poging + 1) van $HerhalingenNaVastlopen); log van de vastgelopen poging: $log"
+    }
 
     # Exit 0 is niet genoeg. Een ontbrekend bronbestand komt als GDAL-fout in het log terwijl de exitcode
     # 0 blijft; gemeten op 2026-08-27 met een claim-CSV die niet bestond. Daarom ook het log toetsen.
-    $fouten = @(Select-String -Path $log -Pattern '\[E\]' -ErrorAction SilentlyContinue)
+    $fouten = @(Select-String -LiteralPath $log -Pattern '\[E\]' -ErrorAction SilentlyContinue)
 
     if ($code -ne 0 -or $fouten.Count -gt 0) {
-        $reden = if ($code -ne 0) { "exit $code" } else { "exit 0 maar $($fouten.Count) foutregels in het log" }
+        $reden = if ($run.Reden) { $run.Reden } elseif ($code -ne 0) { "exit $code" } else { "exit 0 maar $($fouten.Count) foutregels in het log" }
         Write-Regel "MISLUKT   : $Stap ($reden, $sec s)"
         Write-Regel "log       : $log"
         $fouten | Select-Object -First 20 | ForEach-Object { Write-Host "   $($_.Line)" }
@@ -260,6 +324,28 @@ function Get-Productieprofiel {
     return $m.Groups[1].Value
 }
 
+function Get-PendelregioDefinitie {
+    # SourceData/RegioIndelingen/Pendelregio_Gemeente/Definitie, met dezelfde formule uit dezelfde csv's: het
+    # aantal gemeenten en per indeling de som over de gemeenten van het kwadraat van het nummer uit de
+    # gemeentecode maal de rij van de regio in de codelijst. Hij staat in de naam van de claimmap van de
+    # pendelregio's en stadregio's (AllocRegio_ClaimMap, #585).
+    $map = Join-Path (Split-Path (Split-Path $Cfg -Parent) -Parent) 'data\Pendelregio'
+    $gem = @(Import-Csv (Join-Path $map 'Pendelregio_gemeente.csv'))
+    $pr  = [uint32[]]@(Import-Csv (Join-Path $map 'Pendelregio.csv') | ForEach-Object { $_.Pendelregio_code })
+    $sr  = [uint32[]]@(Import-Csv (Join-Path $map 'Stadregio.csv')   | ForEach-Object { $_.Stadregio_code })
+    [uint64]$somP = 0
+    [uint64]$somS = 0
+    foreach ($g in $gem) {
+        $nr = [uint64][uint32]$g.GM_code.Substring(2, 4)
+        $p  = [array]::IndexOf($pr, [uint32]$g.Pendelregio_code)
+        $s  = [array]::IndexOf($sr, [uint32]$g.Stadregio_code)
+        if ($p -lt 0 -or $s -lt 0) { throw "Gemeente $($g.GM_code) heeft een regiocode die niet in de codelijst in $map staat" }
+        $somP += $nr * $nr * [uint64]$p
+        $somS += $nr * $nr * [uint64]$s
+    }
+    return "$($gem.Count)-$somP-$somS"
+}
+
 function Test-SectorActief([string]$Sector) {
     # Staat de sector als actieve regel in ModelParameters/SectorAllocRegio? Uit de tekst, zoals de leentoets
     # hieronder dat voor Landbouw doet; een uitgecommentarieerde regel telt niet.
@@ -288,7 +374,7 @@ function Test-Invoer {
     $eisen = @()
     $eisen += ,@("BaseData\Vastgoed\BAG_$(Get-BagDatum)_History\WP5\*.mmd", 'WP5-pandtypering',            '/WriteBasedata/Generate_Run1')
     $eisen += ,@('BaseData\Grondgebruik\BBG\BBG*_25m_Modus_*.tif',      'BBG-vergridding',             '/WriteBasedata/Generate_Run2')
-    $eisen += ,@('BaseData\Vastgoed\Verwervingskosten_Woningen_*.tif',  'verwervingskosten',           '/WriteBasedata/Generate_Run2')
+    $eisen += ,@('BaseData\Vastgoed\Verwervingskosten_Woningen_*.tif',  'verwervingskosten',           '/WriteBasedata/Generate_Run3')
     # NBP en MNP alleen wanneer iets ze leest, dezelfde voorwaarden als Impl/MakeNBP en Impl/MakeMNP in
     # WriteBasedata.dms; die kijken naar alle varianten, deze toets naar de varianten van deze run.
     $bron  = Get-BeheertypeBron
@@ -300,35 +386,43 @@ function Test-Invoer {
     if ($bron -ne 'Heuristiek' -or $env:NatuurOpleggen -eq 'TRUE' -or $metLandschap) {
         $eisen += ,@('BaseData\Grondgebruik\MNP\*.tif',                 'MNP-planpotentieel',          '/WriteBasedata/Generate_Run2')
     }
+    # De claims staan in LocalData en komen uit Run3. De TIGRIS-claims worden getoetst in de map van de
+    # stadregio's en pendelregio's van de huidige indeling (AllocRegio_ClaimMap, #585): claims van een
+    # eerdere indeling staan in een andere map en tellen niet. Ook in de fase basedata, zodat een run met
+    # -SkipBasedata al voor de variantdata stopt.
+    $claimMappen = @('Stadregio', 'Pendelregio') | ForEach-Object { "$($_)_$(Get-PendelregioDefinitie)" }
+    if (Test-SectorActief 'Wonen') {
+        if ((Get-Productieprofiel) -eq 'RuimteVoorWoningbouw') {
+            $eisen += ,@('BaseData\Beleid\Claims\NWK_*\*\*\Wonen.csv',         'woonclaims woningbouwkaart',  '/WriteBasedata/Generate_Run3')
+        } else {
+            foreach ($c in $claimMappen) {
+                $eisen += ,@("BaseData\Beleid\Claims\TXL_*\*\*\*\$c\Wonen.csv",  "woonclaims TIGRIS, $c",       '/WriteBasedata/Generate_Run3')
+            }
+        }
+    }
+    if (Test-SectorActief 'Werken') {
+        foreach ($c in $claimMappen) {
+            $eisen += ,@("BaseData\Beleid\Claims\TXL_*\*\*\*\$c\Werken.csv",     "werkenclaims TIGRIS, $c",     '/WriteBasedata/Generate_Run3')
+        }
+    }
     if ($Fase -eq 'allocatie') {
         $eisen += ,@('BaseData\StandBasisjaar\Wonen\*.tif',             'stand basisjaar',             '/WriteBasedata/Generate_Run3')
         $eisen += ,@('BaseData\Vastgoed\WP2xVSSH_Proxy\*',              'woningsubsector-proxies',     '/WriteBasedata/Generate_Run3')
         $eisen += ,@('BaseData\Vastgoed\Sloopkosten_Woningen_*.tif',    'sloopkosten',                 '/WriteBasedata/Generate_Run3')
         $eisen += ,@('BaseData\Suitabilities\Werken_raw_*.tif',         'werken-geschiktheid',         '/WriteBasedata/Generate_Run3')
-        # De claims staan in LocalData en komen uit Run3.
-        if (Test-SectorActief 'Wonen') {
-            if ((Get-Productieprofiel) -eq 'RuimteVoorWoningbouw') {
-                $eisen += ,@('BaseData\Beleid\Claims\NWK_*\*\*\Wonen.csv',         'woonclaims woningbouwkaart',  '/WriteBasedata/Generate_Run3')
-            } else {
-                $eisen += ,@('BaseData\Beleid\Claims\TXL_*\*\*\*\*\Wonen.csv',   'woonclaims TIGRIS',           '/WriteBasedata/Generate_Run3')
-            }
-        }
-        if (Test-SectorActief 'Werken') {
-            $eisen += ,@('BaseData\Beleid\Claims\TXL_*\*\*\*\*\Werken.csv',  'werkenclaims TIGRIS',         '/WriteBasedata/Generate_Run3')
-        }
         if (Test-SectorActief 'Waterberging') {
             $eisen += ,@('BaseData\Suitabilities\Waterberging\Depth_Norm_*.tif', 'waterbergingsnormen', '/WriteBasedata/Generate_Run3')
         }
         $hydro  = Get-VariantKolom $Cfg 'Hydrologie_Levering'
-        $opbr   = Get-VariantKolom $Cfg 'OpbrengstenVariant_Wonen'
+        $opbr   = Get-VariantKolom $Cfg 'OpbrengstenSet_Wonen'
         foreach ($v in $Varianten) {
             if (-not $opbr.ContainsKey($v)) { throw "Variant $v staat niet in VariantK.dms (kolom name); bekende varianten: $($opbr.Keys -join ', ')" }
             if (Test-SectorActief 'Landbouw') {
                 # Alleen de landbouwgeschiktheid leest de opbrengstderving (WriteVariantData, Impl/LeestOpbrengstderving).
                 $eisen += ,@("BaseData\Landbouw\WWL_Opbrengstderving\$($hydro[$v])_*.tif", "opbrengstderving van levering $($hydro[$v]) (variant $v)", "/WriteVariantData/per_Variant/$v/Generate_Run2")
             }
-            $eisen += ,@("VariantData\Vastgoed\Opbrengsten_perOP\$($opbr[$v])\*.tif", "opbrengsten per pakket, set $($opbr[$v]) (variant $v)", "/WriteVariantData/per_Variant/$v/Generate_Run2")
-            $eisen += ,@("VariantData\Grondgebruik\BGT\EvidentBenut_*_$v.tif",         "evident benut (variant $v)",                     "/WriteVariantData/per_Variant/$v/Generate_Run1")
+            $eisen += ,@("VariantData\Vastgoed\Opbrengsten_perOP\$($opbr[$v])\*_????????.tif", "opbrengsten per pakket, set $($opbr[$v]) (variant $v)", "/WriteVariantData/per_Variant/$v/Generate_Run2")
+            $eisen += ,@("BaseData\Grondgebruik\EvidentBenutKaart\Klasse_*.tif",         "evident-benut-kaart",                            "/WriteVariantData/per_Variant/$v/Generate_Run1")
         }
     }
 
@@ -347,7 +441,7 @@ function Test-Invoer {
 
 function Test-StedelijkeKlassen {
     # ModelParameters/OntkoppelStedelijkeKlasses is een debugschakelaar zonder omgevingsvariabele: hij
-    # staat in de configuratie en Run2120 zet hem niet. Op TRUE slaat elke niet-landbouwregel in
+    # staat in de configuratie en dit script zet hem niet. Op TRUE slaat elke niet-landbouwregel in
     # SectorAllocRegio zijn allocatie over en geeft hij zijn ingangsstand door, en leest de landbouw
     # de stand van datzelfde zichtjaar van schijf. Dat is de bedoelde route voor een landbouwronde
     # bovenop bestaande standtifs, maar in een volle reeks levert het stedelijke standen op die niet
@@ -379,12 +473,11 @@ function Show-Schakelaars {
     # log van de aanroep.
     $mpDir = Join-Path (Split-Path $Cfg -Parent) 'main'
     $bron = @{
-        'AlleenEindjaar'       = 'ModelParameters.dms'
         'Model_FirstZichtjaar' = 'ModelParameters.dms'
         'Model_FinalYear'      = 'ModelParameters.dms'
         'ExotenActief'         = 'ModelParameters\Landbouw.dms'
     }
-    foreach ($naam in @('Model_FirstZichtjaar','Model_FinalYear','AlleenEindjaar','ExotenActief')) {
+    foreach ($naam in @('Model_FirstZichtjaar','Model_FinalYear','ExotenActief')) {
         $tekst = Get-Content (Join-Path $mpDir $bron[$naam]) -Raw
         $m = [regex]::Match($tekst, "$naam\s*:=\s*=?\s*([^,;\r\n]+)")
         $w = if ($m.Success) { $m.Groups[1].Value.Trim() } else { '(niet gevonden)' }
@@ -396,7 +489,9 @@ Write-Regel "build     : $(Split-Path (Split-Path $Exe -Parent) -Leaf)"
 Write-Regel "config    : $Cfg"
 Write-Regel "localdata : $LocalData"
 Write-Regel "varianten : $($Varianten -join ', ')"
+Write-Regel "rij       : $RijSoort, verwachte piek $RijPiekGB GB per stap, budget $RijBudgetGB GB, $(Format-RijRem), $(if ($RijMap) { $RijMap } else { $RijStandaardMap })"
 
+Test-LocalData $Cfg $LocalData
 Show-Schakelaars
 Test-StedelijkeKlassen
 
@@ -446,12 +541,16 @@ if (-not $SkipBasedata) {
     Invoke-Stap 'basedata-run1'        '/WriteBasedata/Generate_Run1'
     Invoke-Stap 'basedata-run2'        '/WriteBasedata/Generate_Run2'
     Invoke-Stap 'basedata-run3'        '/WriteBasedata/Generate_Run3'
-    # Run4 (BGT-oppervlakken en -capaciteiten) is alleen voor de indicatoren en kost ruim een uur, maar
-    # alleen in een projectlijn die de landgebruikskaart of het domein Water levert
-    # (ModelParameters/Indicatoren/Domein); in Standaard en RuimteVoorWoningbouw is hij leeg.
-    # RunIndicatoren.ps1 weigert een export met die domeinen zonder deze bestanden.
-    if ($ZonderIndicatorBasedata) { Write-Regel "overslaan : basedata-indicatoren (-ZonderIndicatorBasedata)" }
-    else { Invoke-Stap 'basedata-indicatoren' '/WriteBasedata/Generate_Run4_IndicatorenData' }
+    # Run4 (BGT-oppervlakken en -capaciteiten) is alleen voor de indicatoren, en alleen in een projectlijn
+    # die de landgebruikskaart of het domein Water levert (ModelParameters/Indicatoren/Domein); in Standaard
+    # en RuimteVoorWoningbouw is hij leeg. RunIndicatoren.ps1 weigert een export met die domeinen zonder deze
+    # bestanden. Groen, water en bruin komen eerst, in een eigen stap met de drie kaarten na elkaar (#884).
+    # Elke kaart heeft een fingerprint, dus een kaart die al klopt, wordt alleen gelezen, in deze stap en in Run4.
+    if ($ZonderIndicatorBasedata) { Write-Regel "overslaan : basedata-bgt-oppervlak en basedata-indicatoren (-ZonderIndicatorBasedata)" }
+    else {
+        Invoke-Stap 'basedata-bgt-oppervlak' '/WriteBasedata/Generate_Run4_GroenOpp', '/WriteBasedata/Generate_Run4_WaterOpp', '/WriteBasedata/Generate_Run4_BruinOpp'
+        Invoke-Stap 'basedata-indicatoren'   '/WriteBasedata/Generate_Run4_IndicatorenData'
+    }
     Test-Dictionaries
 } else {
     Test-Invoer 'basedata'
