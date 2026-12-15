@@ -132,10 +132,33 @@ Template IterSubsector_T
 		attribute<Float32> Overschot (VerrekenRegio) := sum(max_elem(-RestClaim_Eigen, 0f), Verreken_rel), Descr = "Wat de regio's van deze regel samen boven hun claim zitten, per regio van de volgende regel.";
 		attribute<Float32> Tekort    (VerrekenRegio) := sum(max_elem(RestClaim_Eigen, 0f), Verreken_rel), Descr = "Wat de regio's van deze regel samen onder hun claim zitten, per regio van de volgende regel.";
 		attribute<Float32> Verrekenfactor        := MakeDefined(Tekort[Verreken_rel] > 0f ? max_elem(1f - Overschot[Verreken_rel] / Tekort[Verreken_rel], 0f) : 1f, 1f), Descr = "Welk deel van haar eigen restclaim een regio onder haar claim nog krijgt nadat het overschot van de andere regio's is verrekend.";
+
+		parameter<Bool>    VerrekentLandelijk    := Context/ThisSectorAllocRegio/VerrekenRegio_path == '' && lowercase(Context/ThisSectorAllocRegio/Sector_name) == lowercase('Zon'), Descr = "Verrekent deze regel het overschot over heel Nederland? Alleen de laatste regel van zon: zon heeft een landelijk doel in VariantK waarvan de claim per regio een verdeling is, en een zonnepark blijft op zijn plek (#943), zodat een regio boven haar claim kan uitkomen.";
+		attribute<Float32> RestClaim_Start       := = VerrekentLandelijk
+		                                              ? replace(
+		                                                  'ThisVariantData/Claims/'+Scenario_name+'/Zichtjaren/@Z@/SectorAllocRegios/@AS@/@S@'+AllocRegio_StudyArea_orgrel+' - sum(Context/ThisZichtjaar/Sequences/Seq_0/SectorAllocRegios/@AS@/StateVoorAllocatie/@SP@, Per_CompactedAdminDomain)',
+		                                                  '@Z@' , Zichtjaar_name,
+		                                                  '@AS@', Context/ThisSectorAllocRegio/name,
+		                                                  '@S@' , Context/ThisSubsector/name,
+		                                                  '@SP@', Subsector_pathname
+		                                                )
+		                                              : 'RestClaim_Eigen'
+		, Descr = "De eigen restclaim van de regio aan het begin van de allocatie van deze regel in de eerste sequentie, voordat er in dit zichtjaar iets van deze subsector is bijgezet; daarop rust de landelijke verrekening, zodat die in elke iteratie en sequentie hetzelfde aftrekt.";
+		parameter<Float32> Aandeel_Studiegebied  := sum(max_elem(RestClaim_Start, 0f)) > 0f ? sum(max_elem(-RestClaim_Start, 0f)) / sum(max_elem(RestClaim_Start, 0f)) : 0f, Descr = "Het overschot van de regio's boven hun claim gedeeld door de som van de restclaims van de regio's onder hun claim, over het studiegebied en aan het begin van de allocatie (RestClaim_Start). In een landelijke run is dit de waarde die ModelParameters/Zon/LandelijkOverschot nodig heeft.";
+		parameter<Float32> Aandeel_LandelijkeMeting := = VerrekentLandelijk
+		                                              ? '/ModelParameters/Zon/LandelijkOverschot/Aandeel[rlookup(''' + lowercase(Variant_name + '_' + AllocRegio_name + '_' + Zichtjaar_name + '_' + Subsector_name) + ''', lowercase(/ModelParameters/Zon/LandelijkOverschot/name))]'
+		                                              : '0f'
+		, IntegrityCheck = "IsDefined(This) && This >= 0f"
+		, Descr = "De landelijke meting voor deze variant, indeling, dit zichtjaar en deze subsector uit ModelParameters/Zon/LandelijkOverschot, gelezen in een run die niet heel Nederland beslaat. Ontbreekt hij of is hij nog niet gemeten, dan faalt de IntegrityCheck.";
+		parameter<Float32> Aandeel_Landelijk     := = lowercase(/ModelParameters/StudyArea) == lowercase('Nederland') ? 'Aandeel_Studiegebied' : 'Aandeel_LandelijkeMeting', Descr = "Het deel van hun restclaim dat de regio's onder hun claim landelijk inleveren voor het overschot: in een landelijke run uit de regio's zelf, anders uit de landelijke meting.";
+		attribute<Float32> Korting_Landelijk     := max_elem(RestClaim_Start, 0f) * min_elem(Aandeel_Landelijk, 1f), Descr = "Wat een regio onder haar claim landelijk inlevert voor het overschot: een vast deel van haar restclaim aan het begin van de allocatie, dat in elke iteratie en sequentie van de eigen restclaim afgaat.";
+
 		attribute<Float32> RestClaim             := = Context/ThisSectorAllocRegio/VerrekenRegio_path != ''
 		                                              ? 'RestClaim_Eigen > 0f ? RestClaim_Eigen * Verrekenfactor : RestClaim_Eigen'
-		                                              : 'RestClaim_Eigen'
-		, Descr = "Hier de restclaim C_jr bepaald: de eigen restclaim, waarvan binnen elke regio van de volgende regel van deze sector het overschot van de regio's boven hun claim afgaat, naar rato van de eigen restclaim van de regio's eronder. Er gaan geen banen weg, maar de regio's onder hun claim krijgen minder bij, zodat de volgende regel haar regio niet boven de claim vult en de regio als geheel op haar claim uitkomt waar dat kan (#910). De laatste regel van een sector verrekent niets.";
+		                                              : VerrekentLandelijk
+		                                                  ? 'RestClaim_Eigen > 0f ? max_elem(RestClaim_Eigen - Korting_Landelijk, 0f) : RestClaim_Eigen'
+		                                                  : 'RestClaim_Eigen'
+		, Descr = "Hier de restclaim C_jr bepaald: de eigen restclaim, waarvan binnen elke regio van de volgende regel van deze sector het overschot van de regio's boven hun claim afgaat, naar rato van de eigen restclaim van de regio's eronder. Er gaan geen banen weg, maar de regio's onder hun claim krijgen minder bij, zodat de volgende regel haar regio niet boven de claim vult en de regio als geheel op haar claim uitkomt waar dat kan (#910). De laatste regel van een sector verrekent niets, behalve bij zon: daar gaat het overschot af van de restclaims in heel Nederland (VerrekentLandelijk), zodat zon landelijk op zijn claim uitkomt.";
 
 		attribute<Ha>      Beschikbaar           := sum_uint32(CompactedAdminDomain/Beschikbaar, Per_CompactedAdminDomain)[float32] * AdminDomain/NrHaPerCell, Descr = "Aggregatie van beschikbaarheid in AdminDomain middels R_ir uitgedrukt in hectare.";
 		attribute<Bool>    GeenRuimteOfRestclaim := Beschikbaar == 0[ha] || RestClaim <= 0[float32], Descr = "Is geen ruimte in deze regio, of er geen of een negatieve restclaim?";
