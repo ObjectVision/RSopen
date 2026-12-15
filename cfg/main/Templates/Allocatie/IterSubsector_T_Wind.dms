@@ -102,14 +102,28 @@ Template IterSubsector_T_Wind
 	unit<UInt32> AllocRegio := Context/ThisSectorAllocRegio/AllocRegio
 	, Descr = ""
 	{
-		attribute<Float32> RestClaim             := = replace(
+		attribute<Float32> RestClaim_Eigen       := = replace(
 		                                                'ThisVariantData/Claims/'+scenario_name+'/Zichtjaren/@Z@/SectorAllocRegios/@AS@/@S@'+AllocRegio_StudyArea_orgrel+' - sum(StateVoorAllocatie/@SP@, Per_CompactedAdminDomain)',
 		                                                '@Z@' , Zichtjaar_name,
 		                                                '@AS@', Context/ThisSectorAllocRegio/name,
 		                                                '@S@' , Context/ThisSubsector/name,
 		                                                '@SP@', Subsector_pathname
-		                                            ), Descr = "Hier de restclaim C_jr bepaald, door van de claim voor deze regio en subsector de stand voor deze allocatie stap af te trekken.";
-		
+		                                            ), Descr = "De restclaim van de regio zelf: de claim voor deze regio min de stand voor deze allocatiestap; negatief als de regio al boven haar claim zit, bijvoorbeeld door turbines die op hun plek vervangen worden (WindmolenVervangingOpPlek).";
+		attribute<Float32> RestClaim_Start       := = replace(
+		                                                'ThisVariantData/Claims/'+scenario_name+'/Zichtjaren/@Z@/SectorAllocRegios/@AS@/@S@'+AllocRegio_StudyArea_orgrel+' - sum(Context/ThisZichtjaar/Sequences/Seq_0/SectorAllocRegios/@AS@/StateVoorAllocatie/@SP@, Per_CompactedAdminDomain)',
+		                                                '@Z@' , Zichtjaar_name,
+		                                                '@AS@', Context/ThisSectorAllocRegio/name,
+		                                                '@S@' , Context/ThisSubsector/name,
+		                                                '@SP@', Subsector_pathname
+		                                            ), Descr = "De eigen restclaim van de regio aan het begin van de allocatie van wind in de eerste sequentie, na de vervanging op de plek en voordat er in dit zichtjaar een turbine is bijgezet; daarop rust de landelijke verrekening, zodat die in elke iteratie en sequentie hetzelfde aftrekt.";
+		parameter<Float32> Aandeel_Studiegebied  := sum(max_elem(RestClaim_Start, 0f)) > 0f ? sum(max_elem(-RestClaim_Start, 0f)) / sum(max_elem(RestClaim_Start, 0f)) : 0f, Descr = "Het overschot van de regio's boven hun claim gedeeld door de som van de restclaims van de regio's onder hun claim, over het studiegebied en aan het begin van de allocatie (RestClaim_Start). In een landelijke run is dit de waarde die ModelParameters/Wind/LandelijkOverschot nodig heeft.";
+		parameter<Float32> Aandeel_LandelijkeMeting := /ModelParameters/Wind/LandelijkOverschot/Aandeel[rlookup(lowercase(Variant_name + '_' + AllocRegio_name + '_' + Zichtjaar_name), lowercase(/ModelParameters/Wind/LandelijkOverschot/name))]
+		, IntegrityCheck = "IsDefined(This) && This >= 0f"
+		, Descr = "De landelijke meting voor deze variant, indeling en dit zichtjaar uit ModelParameters/Wind/LandelijkOverschot, gelezen in een run die niet heel Nederland beslaat. Ontbreekt hij of is hij nog niet gemeten, dan faalt de IntegrityCheck.";
+		parameter<Float32> Aandeel_Landelijk     := = lowercase(/ModelParameters/StudyArea) == lowercase('Nederland') ? 'Aandeel_Studiegebied' : 'Aandeel_LandelijkeMeting', Descr = "Het deel van hun restclaim dat de regio's onder hun claim landelijk inleveren voor het overschot: in een landelijke run uit de regio's zelf, anders uit de landelijke meting.";
+		attribute<Float32> Korting_Landelijk     := max_elem(RestClaim_Start, 0f) * min_elem(Aandeel_Landelijk, 1f), Descr = "Wat een regio onder haar claim landelijk inlevert voor het overschot: een vast deel van haar restclaim aan het begin van de allocatie, dat in elke iteratie en sequentie van de eigen restclaim afgaat.";
+		attribute<Float32> RestClaim             := RestClaim_Eigen > 0f ? max_elem(RestClaim_Eigen - Korting_Landelijk, 0f) : RestClaim_Eigen, Descr = "Hier de restclaim C_jr bepaald: de eigen restclaim min de vaste korting, zodat het overschot van de regio's boven hun claim in heel Nederland afgaat, naar rato van de restclaim van de regio's eronder aan het begin van de allocatie. Er gaan geen turbines weg, maar de regio's onder hun claim krijgen minder bij, zodat wind landelijk op de claim uit VariantK uitkomt.";
+
 		attribute<Ha>      Beschikbaar           := sum_uint32(CompactedAdminDomain/Beschikbaar, Per_CompactedAdminDomain)[float32] * AdminDomain/NrHaPerCell, Descr = "Aggregatie van beschikbaarheid in AdminDomain middels R_ir uitgedrukt in hectare.";
 		attribute<Bool>    GeenRuimteOfRestclaim := Beschikbaar == 0[ha] || RestClaim <= 0[float32], Descr = "Is geen ruimte in deze regio, of er geen of een negatieve restclaim?";
 		attribute<uint64>  MaxGeschiktheid       := max(CompactedAdminDomain/Geschiktheid, AllocRegio/Per_CompactedAdminDomain)[uint64], Descr = "Wat is de maximale geschiktheid in deze regio?";
