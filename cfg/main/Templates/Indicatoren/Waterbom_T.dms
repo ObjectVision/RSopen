@@ -1,0 +1,87 @@
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// Dit is RSOpen, de open source versie van het model RuimteScanner. Het scipt wordt uitgegeven onder GNU-GPL licentie.
+//
+// RSOpen is ontwikkeld door PBL Planbureau voor de Leefomgeving, i.s.m Object Vision, VU Vrije Universiteit Amsterdam en Deltares
+// Opdrachtgever/ontwikkelaar PBL: Bas van Bemmel (Bas.vanBemmel@pbl.nl)
+// Contactpersoon/ontwikkelaar Object Vision: Jip Claassens (jclaassens@objectvision.nl)
+// Contactpersoon/ontwikkelaar Deltares: Bart Rijken (bart.rijken@deltares.nl)
+//
+// De effecten van de Waterbom (#950, #956) in het basisjaar of een zichtjaar: wat er in het rekengebied staat, en
+// wat een dieptekaart van de Waterbom daarvan raakt. Het sjabloon staat in het basisjaar en in elk zichtjaar als de container Waterbom.
+//
+// Onderdeel: Waterbom
+// Herkomst: geen eigen bronbestanden; de schade volgt de SSM voor het regionale watersysteem (SchadeBijDiepte_T)
+//
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+Template Waterbom_T
+: Descr = "De effecten van de Waterbom (#956) in dit basisjaar of zichtjaar, binnen het rekengebied uit ModelParameters/Waterbom. Blootstelling zegt wat er staat en hangt niet van de diepte af; Effecten_T zegt wat een dieptekaart van de Waterbom daarvan raakt: getroffen inwoners, blootgestelde waarde, schade en nat oppervlak. De waterbalans en de verdeling over de polders veranderen niet met het jaar (#956), dus dezelfde dieptekaart komt op de stand van het basisjaar en op die van een zichtjaar."
+{
+	//
+	parameter<String> Zichtjaar_name;
+	//
+
+	parameter<Bool>   IsBasisjaar             := lowercase(Zichtjaar_name) == lowercase('Basisjaar');
+	attribute<Bool>   IsRekengebied (AdminDomain) := /BaseData/Water/Waterbom/IsRekengebied;
+
+	parameter<String> StorageStr              := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_Schade_@V@_'+Zichtjaar_name+'_'+/ModelParameters/StudyArea+'.tif', Descr = "De schadekaarten als tif per cel; @V@ is de dieptekaart en de groep.";
+	parameter<String> StorageStr_BovenDrempel := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_BovenDrempel_@V@_'+Zichtjaar_name+'_'+/ModelParameters/StudyArea+'.tif', Descr = "De kaarten van de woningen en de bedrijfsvloer boven de drempel; @V@ is de dieptekaart en de groep.";
+
+	container Blootstelling
+	: Descr = "Wat er in dit jaar staat, los van de diepte: de grondslag van de effecten en van de vergelijking tussen het basisjaar en een zichtjaar (#956)."
+	{
+		attribute<Persoon> Inwoners      (AdminDomain) := ThisYear/Bevolking/Inwoners;
+		attribute<Woning>  Woningen      (AdminDomain) := ThisYear/Stand/Aantal_Woningen_Totaal;
+		attribute<Job>     Banen         (AdminDomain) := ThisYear/Stand/Aantal_Banen_Totaal;
+		attribute<Woning>  WoningenErbij (AdminDomain) := = IsBasisjaar ? 'const(0[Woning], AdminDomain)' : 'Woningen - Basisjaar/Waterbom/Blootstelling/Woningen', Descr = "De woningen die er sinds het basisjaar netto bij zijn gekomen; negatief waar er meer is gesloopt dan gebouwd.";
+		attribute<Job>     BanenErbij    (AdminDomain) := = IsBasisjaar ? 'const(0[Job], AdminDomain)'    : 'Banen - Basisjaar/Waterbom/Blootstelling/Banen', Descr = "De banen die er sinds het basisjaar netto bij zijn gekomen.";
+
+		container Waarde := Templates/Indicatoren/SchadeBijDiepte_T('Rekengebied', const(null_f, AdminDomain, Meter), float32(IsRekengebied), StorageStr, StorageStr_BovenDrempel)
+		, Descr = "Het sjabloon voor de schade met het hele rekengebied als nat oppervlak en zonder diepte, alleen om Waarde/Blootgesteld te lezen: het maximale schadebedrag van alles wat in het rekengebied staat. De schade zelf is hier leeg, want er is geen diepte.";
+	}
+
+	container Rekengebied
+	: Descr = "De sommen van de blootstelling over het rekengebied."
+	{
+		parameter<Ha>      Oppervlak     := sum(float32(IsRekengebied) * AdminDomain/NrHaPerCell);
+		parameter<Persoon> Inwoners      := sum(Blootstelling/Inwoners      * float32(IsRekengebied));
+		parameter<Woning>  Woningen      := sum(Blootstelling/Woningen      * float32(IsRekengebied));
+		parameter<Job>     Banen         := sum(Blootstelling/Banen         * float32(IsRekengebied));
+		parameter<Woning>  WoningenErbij := sum(Blootstelling/WoningenErbij * float32(IsRekengebied));
+		parameter<Job>     BanenErbij    := sum(Blootstelling/BanenErbij    * float32(IsRekengebied));
+		parameter<Eur>     Waarde_Wonen     := Blootstelling/Waarde/Blootgesteld/PerNL/Wonen;
+		parameter<Eur>     Waarde_Bedrijven := Blootstelling/Waarde/Blootgesteld/PerNL/Bedrijven;
+		parameter<Eur>     Waarde_Overig    := Blootstelling/Waarde/Blootgesteld/PerNL/Overig;
+		parameter<Eur>     Waarde_Totaal    := Blootstelling/Waarde/Blootgesteld/PerNL/Totaal;
+	}
+
+	Template Effecten_T
+	: Descr = "De effecten van een dieptekaart van de Waterbom op de stand van dit jaar (#956). De diepte is de waterstand van de polder min het maaiveld van de cel (#952), dus een cel van 25 m is helemaal nat of droog. Getroffen inwoners zijn de inwoners van de cellen waar het water boven het vloerpeil komt, op dezelfde vloer als de schade en de telling boven de drempel: ModelParameters/Piekbuiberging/VloerpeilBovenMaaiveld boven het maaiveld, na aftrek van de bouwwijze. De blootgestelde waarde is het maximale schadebedrag in de natte cellen, ongeacht de diepte; de schade is het bedrag bij de diepte van de cel, apart voor wonen, bedrijven en overig."
+	{
+		//
+		parameter<String> Naam;
+		attribute<Meter>  Diepte (AdminDomain);
+		//
+
+		attribute<Float32> Fractie (AdminDomain) := float32(MakeDefined(Diepte > 0[Meter], FALSE) && IsRekengebied), Descr = "Een voor een natte cel in het rekengebied, anders nul.";
+
+		container Schade := Templates/Indicatoren/SchadeBijDiepte_T(Naam, Diepte, Fractie, StorageStr, StorageStr_BovenDrempel);
+
+		attribute<Persoon> GetroffenInwoners (AdminDomain) := MakeDefined(Schade/DiepteCm/Wonen > 0f, FALSE) ? Fractie * Blootstelling/Inwoners : 0[Persoon];
+		attribute<Ha>      NatOppervlak      (AdminDomain) := Fractie * AdminDomain/NrHaPerCell;
+
+		container Totaal
+		: Descr = "De effecten opgeteld over het rekengebied."
+		{
+			parameter<Persoon> Inwoners            := sum(GetroffenInwoners);
+			parameter<Ha>      Oppervlak           := sum(NatOppervlak);
+			parameter<Eur>     Waarde              := Schade/Blootgesteld/PerNL/Totaal;
+			parameter<Eur>     Schade_Wonen        := Schade/PerNL/Wonen;
+			parameter<Eur>     Schade_Bedrijven    := Schade/PerNL/Bedrijven;
+			parameter<Eur>     Schade_Overig       := Schade/PerNL/Overig;
+			parameter<Eur>     Schade_Totaal       := Schade/PerNL/Totaal;
+			parameter<Woning>  WoningenBovenDrempel := Schade/BovenDrempel/PerNL/Woningen;
+		}
+	}
+}
