@@ -133,6 +133,63 @@ container Water
 		unit<UInt32>         Waterschap          := /SourceData/RegioIndelingen/Waterschap;
 		attribute<Polder>    Polder_rel (/Geography/rdc_25m) := poly2grid(Polder/geometry, /Geography/rdc_25m), Descr = "Het vlak van het rekengebied waarin het middelpunt van de cel van 25 m ligt.";
 		attribute<ha>        CelOppervlak (/Geography/rdc_25m) := const(0.0625[ha], /Geography/rdc_25m), Descr = "Het oppervlak van een cel van 25 m.";
+		parameter<Float64>   CelOppervlak_m2 := 625d, Descr = "Het oppervlak van een cel van 25 m in m2, voor het rekenen met volumes in m3.";
+
+		container Uitgangspeil
+		: Descr = "Het peil waarop elke polder bij het begin van de bui staat (#952): het streefpeil uit de peilvakken, zomer of winter volgens ModelParameters/Waterbom/Systeem/Peil, gemiddeld over de cellen van de polder naar oppervlak. Een polder zonder peilvak met een peil krijgt zijn gemiddelde maaiveld min de gemiddelde drooglegging van de polders met een peil."
+		{
+			unit<UInt32>     Peilvak := /SourceData/Landbouw/SOMERS/Peilvakken;
+			attribute<meter> Peil_Peilvak (Peilvak) := ='float32(Peilvak/' + (/ModelParameters/Waterbom/Systeem/Peil == 'zomer' ? 'ZOMERPEIL' : 'WINTERPEIL') + ') < -900f ? (0f / 0f)[meter] : float32(Peilvak/' + (/ModelParameters/Waterbom/Systeem/Peil == 'zomer' ? 'ZOMERPEIL' : 'WINTERPEIL') + ')[meter]', Descr = "Het streefpeil per peilvak in m NAP; -9999 en -999 in de bron zijn geen peil.";
+			attribute<Peilvak> Peilvak_rel (/Geography/rdc_25m) := IsDefined(Polder_rel) ? poly2grid(Peilvak/geometry, /Geography/rdc_25m) : (0 / 0)[Peilvak], Descr = "Het peilvak waarin het middelpunt van de cel ligt, alleen in het rekengebied.";
+			attribute<meter> Peil_Cel (/Geography/rdc_25m) := Peil_Peilvak[Peilvak_rel];
+
+			attribute<meter> Peil_Peilvakken (Polder) := mean(Peil_Cel, Polder_rel), Descr = "Het peil gemiddeld over de cellen van de polder met een peil; leeg als geen cel een peil heeft.";
+			attribute<Float32> AandeelMetPeil (Polder) := float32(sum(uint32(IsDefined(Peil_Cel)), Polder_rel)) / float32(sum(uint32(IsDefined(Polder_rel)), Polder_rel)), Descr = "Het aandeel van de cellen van de polder dat in een peilvak met een peil ligt.";
+			parameter<meter> Drooglegging_Gemiddeld := mean(IsDefined(Peil_Peilvakken) ? Polder/Maaiveld - Peil_Peilvakken : (0f / 0f)[meter]), Source = "Testwaarde van Object Vision (#952)", Descr = "Het gemiddelde verschil tussen maaiveld en peil over de polders met een peil, waarmee een polder zonder peil zijn peil krijgt.";
+
+			attribute<meter> Uitgangspeil (Polder) := MakeDefined(Peil_Peilvakken, Polder/Maaiveld - Drooglegging_Gemiddeld), Descr = "Het peil in m NAP waarboven de polder het water van de bui bergt.";
+			attribute<Bool>  IsPeilAfgeleid (Polder) := !IsDefined(Peil_Peilvakken), Descr = "Is het uitgangspeil afgeleid uit het maaiveld, omdat de polder geen peilvak met een peil heeft?";
+		}
+
+		unit<UInt64> Cel := select_with_org_rel(IsDefined(Polder_rel) ? IsDefined(Uitgangspeil/Uitgangspeil[Polder_rel]) : FALSE)
+		, Descr = "De cellen van 25 m in een polder van het rekengebied met een uitgangspeil, waarover de waterstand bij een volume rekent (#952)."
+		{
+			attribute<Polder> Polder_rel := ../Polder_rel[org_rel];
+			attribute<meter>  Maaiveld   := /SourceData/Water/Polders/Maaiveld[org_rel];
+			attribute<Float64> Bodem     := float64(max_elem(MakeDefined(Maaiveld, Uitgangspeil/Uitgangspeil[Polder_rel]), Uitgangspeil/Uitgangspeil[Polder_rel]) / 1[meter]), Descr = "De hoogte in m NAP waarboven de cel water bergt: het maaiveld, maar niet lager dan het uitgangspeil. Een cel zonder maaiveld in het AHN is water en bergt vanaf het uitgangspeil.";
+		}
+
+		unit<UInt64> Gesorteerd := select_with_org_rel(const(TRUE, Cel))
+		, Descr = "De cellen van Cel oplopend gesorteerd op hun bodem, met per polder het volume dat tot de bodem van elke cel past (#952). Inundatie_T zoekt hierin bij een volume de waterstand."
+		{
+			attribute<Cel>     Cel_rel    := index(Cel/Bodem)[org_rel];
+			attribute<Polder>  Polder_rel := Cel/Polder_rel[Cel_rel];
+			attribute<Float64> Bodem      := Cel/Bodem[Cel_rel];
+			attribute<Float64> Aantal     := float64(cumulate(const(1, Gesorteerd, UInt32), Polder_rel)), Descr = "Het aantal cellen van de polder met een bodem tot en met die van deze cel.";
+			attribute<Float64> BodemSom   := cumulate(Bodem, Polder_rel);
+			attribute<Float64> Volume     := (Aantal * Bodem - BodemSom) * CelOppervlak_m2, Descr = "Het volume in m3 dat in de polder past tot een waterstand gelijk aan de bodem van deze cel.";
+		}
+
+		unit<UInt8> Stap := range(UInt8, 0b, /ModelParameters/Waterbom/Systeem/TabelAantalStappen + 1b)
+		, Descr = "De stappen in waterstand boven het uitgangspeil van de tabel, van nul tot TabelAantalStappen keer TabelStap."
+		{
+			attribute<meter> Hoogte := float32(ID(.)) * /ModelParameters/Waterbom/Systeem/TabelStap;
+		}
+
+		unit<UInt32> Tabel := combine(Polder, Stap)
+		, Descr = "De waterstand tegen het volume en het natte oppervlak per polder in stappen van ModelParameters/Waterbom/Systeem/TabelStap (#952), om de berging van een polder te lezen. Het rekenen gebruikt Gesorteerd en niet deze tabel."
+		{
+			attribute<Polder>  Polder_rel := first_rel;
+			attribute<Stap>    Stap_rel   := second_rel;
+			attribute<meter>   Waterstand := Uitgangspeil/Uitgangspeil[Polder_rel] + Stap/Hoogte[Stap_rel], Descr = "De waterstand in m NAP.";
+
+			attribute<Tabel>   Cel_Tabel_rel (Cel) := combine_data(Tabel, Cel/Polder_rel, Cel_Stap_rel), Descr = "De eerste stap van de tabel waarbij de cel onder water staat.";
+			attribute<Stap>    Cel_Stap_rel  (Cel) := value(roundUp((Cel/Bodem - float64(Uitgangspeil/Uitgangspeil[Cel/Polder_rel] / 1[meter])) / float64(/ModelParameters/Waterbom/Systeem/TabelStap / 1[meter])), Stap);
+			attribute<Float64> Aantal     := float64(cumulate(pcount(Cel_Tabel_rel), Polder_rel)), Descr = "Het aantal cellen met hun bodem tot de waterstand.";
+			attribute<Float64> BodemSom   := cumulate(sum(Cel/Bodem, Cel_Tabel_rel), Polder_rel);
+			attribute<m3>      Volume     := float32((Aantal * float64(Waterstand / 1[meter]) - BodemSom) * CelOppervlak_m2)[m3], Descr = "Het volume boven het uitgangspeil tot de waterstand.";
+			attribute<ha>      NatOppervlak := float32(Aantal * CelOppervlak_m2 / 10000d)[ha], Descr = "Het oppervlak met de bodem tot de waterstand, inclusief wat bij het uitgangspeil al nat is.";
+		}
 
 		container Controle
 		: Descr = "Controlegetallen op de afbakening (#934): overlappen de vlakken van de polderkaart, en hoeveel van hun oppervlak komt op het raster terug."
@@ -143,6 +200,12 @@ container Water
 			parameter<ha>     Oppervlak_Unie         := convert(area(geos_union_polygon(Polder/geometry), meter2_f64), ha), Descr = "Het oppervlak van de vereniging van de vlakken; kleiner dan Oppervlak als vlakken elkaar overlappen, en dan bepaalt de leesvolgorde in poly2grid welk vlak een cel krijgt.";
 			parameter<ha>     Oppervlak_Raster       := sum(Polder/Oppervlak_Raster);
 			parameter<UInt32> AantalZonderAHN        := sum(uint32(!IsDefined(Polder/Maaiveld))), Descr = "Het aantal vlakken zonder een cel met AHN-maaiveld.";
+			parameter<UInt32> AantalPeilAfgeleid     := sum(uint32(Uitgangspeil/IsPeilAfgeleid)), Descr = "Het aantal vlakken zonder peilvak met een peil, met een uitgangspeil afgeleid uit het maaiveld.";
+			parameter<UInt32> AantalZonderUitgangspeil := sum(uint32(!IsDefined(Uitgangspeil/Uitgangspeil))), Descr = "Het aantal vlakken zonder uitgangspeil; die rekenen niet mee in de waterstand.";
+
+			attribute<m3> Volume_NeerslagZonderAfvoer (Polder) := convert(/ModelParameters/Waterbom/Gebeurtenis/Neerslag - /ModelParameters/Waterbom/Gebeurtenis/Bodemberging, meter) * convert(Polder/Oppervlak_Raster, meter2), Descr = "Het volume van de bui als de polder niets afvoert, ter toets van Inundatie_T.";
+			container NeerslagZonderAfvoer := /Templates/Waterbom/Inundatie_T(Volume_NeerslagZonderAfvoer)
+			, Descr = "De waterstand en de dieptes als elke polder de hele bui zelf bergt, de bovengrens van de inundatie; toetst Inundatie_T, met de controle dat de waterstand het volume teruggeeft (#952).";
 		}
 	}
 }
