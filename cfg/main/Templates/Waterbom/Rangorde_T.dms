@@ -1,0 +1,56 @@
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// Dit is RSOpen, de open source versie van het model RuimteScanner. Het scipt wordt uitgegeven onder GNU-GPL licentie.
+//
+// RSOpen is ontwikkeld door PBL Planbureau voor de Leefomgeving, i.s.m Object Vision, VU Vrije Universiteit Amsterdam en Deltares
+// Opdrachtgever/ontwikkelaar PBL: Bas van Bemmel (Bas.vanBemmel@pbl.nl)
+// Contactpersoon/ontwikkelaar Object Vision: Jip Claassens (jclaassens@objectvision.nl)
+// Contactpersoon/ontwikkelaar Deltares: Bart Rijken (bart.rijken@deltares.nl)
+//
+// Een verdeelregel van de Waterbom die de polders in een rangorde vult (#954), voor V1 en V2.
+//
+// Onderdeel: Waterbom
+// Herkomst: geen eigen bronbestanden
+//
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+Template Rangorde_T
+: Descr = "Vult de polders in de rangorde van Score, de laagste eerst (#954). De eerste polders in de rangorde bergen het water van de laatste: de grens ligt bij de polder waar de capaciteit tot en met die polder en het water van de polders erna samen het meeste verplaatsen. De polders tot en met de grens vullen in volgorde tot hun capaciteit; de polders erna geven hun water af, naar rato als niet alles past. Bij een gelijke score gaat het diepste gemiddelde maaiveld voor, zoals in R1, en daarna het nummer van de polder."
+{
+	attribute<m3>      Rest       (/BaseData/Water/Waterbom/Polder);
+	attribute<m3>      Capaciteit (/BaseData/Water/Waterbom/Polder);
+	attribute<Bool>    DoetMee    (/BaseData/Water/Waterbom/Polder);
+	attribute<Float64> Score      (/BaseData/Water/Waterbom/Polder);
+	//
+
+	unit<UInt32> Polder := /BaseData/Water/Waterbom/Polder;
+
+	attribute<Float64> Rest_W       (Polder) := DoetMee ? float64(Rest / 1[m3]) : 0d;
+	attribute<Float64> Capaciteit_W (Polder) := DoetMee ? float64(Capaciteit / 1[m3]) : 0d;
+	attribute<Float64> Score_W      (Polder) := MakeDefined(Score, 1e30);
+	attribute<Float64> Maaiveld_W   (Polder) := float64(MakeDefined(Polder/Maaiveld, 0[meter]) / 1[meter]);
+
+	unit<UInt32> Paar := combine(Polder, Polder)
+	, Descr = "Elk paar van een polder P en een andere polder Q, om de rangorde en de sommen ervoor en erna te tellen zonder te sorteren."
+	{
+		attribute<Polder> P := first_rel;
+		attribute<Polder> Q := second_rel;
+		attribute<Bool>   IsQVoorP := DoetMee[P] && DoetMee[Q] && (Score_W[Q] < Score_W[P] || Score_W[Q] == Score_W[P] && (Maaiveld_W[Q] < Maaiveld_W[P] || Maaiveld_W[Q] == Maaiveld_W[P] && Q < P));
+		attribute<Bool>   IsQNaP   := DoetMee[P] && DoetMee[Q] && P != Q && !IsQVoorP;
+	}
+
+	attribute<UInt32>  Rang          (Polder) := DoetMee ? sum(uint32(Paar/IsQVoorP), Paar/P) : (0 / 0)[UInt32], Descr = "De plaats in de rangorde, vanaf nul.";
+	attribute<Float64> CapaciteitVoor (Polder) := sum(Paar/IsQVoorP ? Capaciteit_W[Paar/Q] : 0d, Paar/P);
+	attribute<Float64> WaterNa        (Polder) := sum(Paar/IsQNaP ? Rest_W[Paar/Q] : 0d, Paar/P);
+	attribute<Float64> Verplaatsbaar  (Polder) := DoetMee ? min_elem(CapaciteitVoor + Capaciteit_W, WaterNa) : -1d, Descr = "Wat verplaatst wordt als de grens bij deze polder ligt.";
+
+	parameter<UInt32>  AantalDoetMee := sum(uint32(DoetMee));
+	parameter<Float64> Verplaatst    := AantalDoetMee > 0 ? max(Verplaatsbaar) : 0d, Descr = "Het volume in m3 dat de regel verplaatst.";
+	parameter<UInt32>  Grens         := AantalDoetMee > 0 ? min(DoetMee && Verplaatsbaar == Verplaatst ? Rang : (0 / 0)[UInt32]) : 0, Descr = "De rang van de laatste polder die water bergt.";
+	parameter<Float64> WaterGevers   := sum(DoetMee && Rang > Grens ? Rest_W : 0d), Descr = "Het water van de polders na de grens.";
+
+	attribute<Bool>    IsOntvanger (Polder) := DoetMee && Rang <= Grens;
+	attribute<Float64> Ontvangen_W (Polder) := IsOntvanger ? min_elem(max_elem(Verplaatst - CapaciteitVoor, 0d), Capaciteit_W) : 0d;
+	attribute<Float64> Afgestaan_W (Polder) := DoetMee && !IsOntvanger && WaterGevers > 0d ? Rest_W * Verplaatst / WaterGevers : 0d;
+	attribute<m3>      Gewenst     (Polder) := Rest + float32(Ontvangen_W - Afgestaan_W)[m3], Descr = "Het volume dat de regel in de polder wil hebben.";
+}

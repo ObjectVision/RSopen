@@ -1,0 +1,168 @@
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// Dit is RSOpen, de open source versie van het model RuimteScanner. Het scipt wordt uitgegeven onder GNU-GPL licentie.
+//
+// RSOpen is ontwikkeld door PBL Planbureau voor de Leefomgeving, i.s.m Object Vision, VU Vrije Universiteit Amsterdam en Deltares
+// Opdrachtgever/ontwikkelaar PBL: Bas van Bemmel (Bas.vanBemmel@pbl.nl)
+// Contactpersoon/ontwikkelaar Object Vision: Jip Claassens (jclaassens@objectvision.nl)
+// Contactpersoon/ontwikkelaar Deltares: Bart Rijken (bart.rijken@deltares.nl)
+//
+// De gewenste verdeling van het water over de polders volgens de vijf verdeelregels van de Waterbom (#954), voor een
+// set van de boezem.
+//
+// Onderdeel: Waterbom
+// Herkomst: geen eigen bronbestanden; de regels volgen de vraag vanuit Deltares in #950
+//
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+Template Verdeling_T
+: Descr = "De gewenste verdeling volgens elke verdeelregel uit Classifications/Waterbom/Verdeelregel, voor een set van de boezem (#954). Elke regel verdeelt het water dat in R0 in de polders blijft staan over het hele rekengebied, tot de capaciteit van elke polder: het volume tussen de waterstand van R0 en de maximale waterstand (BaseData/Water/Waterbom/VolledigeVulling). Wat nergens past blijft in de polder waar het viel. Of het water er binnen het tijdvenster kan komen, rekent #955 uit. V1 en V2 rangschikken op de inwoners en de schade bij volledige vulling in het basisjaar, die de aanroep meegeeft."
+{
+	parameter<UInt8>   Set_nr;
+	attribute<Persoon> InwonersVol (/BaseData/Water/Waterbom/Polder);
+	attribute<Eur>     SchadeVol   (/BaseData/Water/Waterbom/Polder);
+	//
+
+	container    Basis      := /BaseData/Water/Waterbom;
+	container    Parameters := /ModelParameters/Waterbom;
+	unit<UInt32> Polder     := Basis/Polder;
+	unit<UInt8>  BoezemSet  := Parameters/Systeem/BoezemSet;
+	unit<UInt8>  Verdeelregel := /Classifications/Waterbom/Verdeelregel;
+
+	container Balans := ='/BaseData/Water/Waterbom/Balans/' + BoezemSet/name[Set_nr], Descr = "De balans en R0 van deze set.";
+
+	attribute<Bool> DoetMee    (Polder) := Basis/VolledigeVulling/DoetMee;
+	attribute<m3>   Rest       (Polder) := Balans/PerPolder/Rest, Descr = "Het water dat in R0 in de polder blijft staan.";
+	attribute<m3>   Capaciteit (Polder) := DoetMee ? max_elem(Basis/VolledigeVulling/Volume - Rest, 0[m3]) : 0[m3], Descr = "Wat de polder boven R0 nog kan bergen tot de maximale waterstand; nul als R0 daar al boven staat.";
+	attribute<m3>   Inlaat     (Polder) := Balans/PerPolder/Gemaalcapaciteit, Source = "Testwaarde van Object Vision: een inlaat met dezelfde capaciteit als het gemaal, tot Deltares de verbindingen levert (#955)", Descr = "Wat de polder in het tijdvenster via een inlaat uit de boezem kan opnemen.";
+	parameter<m3>   TeVerdelen := sum(DoetMee ? Rest : 0[m3]), Descr = "Het water dat de regels verdelen.";
+
+	container R0
+	: Descr = "Elke polder houdt zijn eigen water."
+	{
+		attribute<m3> Gewenst (Polder) := Rest;
+	}
+
+	container R1
+	: Descr = "Het aandeel ModelParameters/Waterbom/Verdeling/R1_Aandeel diepste kandidaten, gemeten op het gemiddelde maaiveld uit het AHN, bergt het water van de andere polders, evenredig naar hun capaciteit. De telwijze staat in R1_Telwijze; stedelijk gebied en hoge gronden zijn geen kandidaat (VlakType/IsKandidaatReservering). Past niet alles, dan geven de andere polders naar rato af."
+	{
+		attribute<Bool>    IsKandidaat (Polder) := DoetMee && /Classifications/Waterbom/VlakType/IsKandidaatReservering[Polder/VlakType_rel];
+		attribute<Float64> Maaiveld_W  (Polder) := float64(MakeDefined(Polder/Maaiveld, 0[meter]) / 1[meter]);
+		attribute<Float64> Oppervlak_W (Polder) := float64(Polder/Oppervlak_Raster / 1[ha]);
+
+		unit<UInt32> Paar := combine(Polder, Polder)
+		{
+			attribute<Polder> P := first_rel;
+			attribute<Polder> Q := second_rel;
+			attribute<Bool>   IsQDieperOfGelijk := IsKandidaat[P] && IsKandidaat[Q] && (Maaiveld_W[Q] < Maaiveld_W[P] || Maaiveld_W[Q] == Maaiveld_W[P] && Q <= P), Descr = "Ligt Q dieper dan P, of is Q de polder P zelf?";
+		}
+
+		attribute<Float64> AantalTotEnMet    (Polder) := sum(float64(Paar/IsQDieperOfGelijk), Paar/P), Descr = "Het aantal kandidaten tot en met deze polder, de diepste eerst.";
+		attribute<Float64> OppervlakTotEnMet (Polder) := sum(Paar/IsQDieperOfGelijk ? Oppervlak_W[Paar/Q] : 0d, Paar/P);
+		parameter<Float64> Grens := Parameters/Verdeling/R1_Telwijze == 'aantal'
+			? float64(Parameters/Verdeling/R1_Aandeel) * sum(float64(IsKandidaat))
+			: float64(Parameters/Verdeling/R1_Aandeel) * sum(IsKandidaat ? Oppervlak_W : 0d);
+		attribute<Bool>    IsGereserveerd (Polder) := IsKandidaat && (Parameters/Verdeling/R1_Telwijze == 'aantal' ? AantalTotEnMet : OppervlakTotEnMet) <= Grens, Descr = "Hoort de polder bij de reservering? Tot en met deze polder blijft de telling binnen het aandeel.";
+
+		parameter<UInt32>  AantalGereserveerd    := sum(uint32(IsGereserveerd));
+		parameter<ha>      OppervlakGereserveerd := sum(IsGereserveerd ? Polder/Oppervlak_Raster : 0[ha]);
+		parameter<m3>      CapaciteitReservering := sum(IsGereserveerd ? Capaciteit : 0[m3]);
+		parameter<m3>      WaterGevers           := sum(DoetMee && !IsGereserveerd ? Rest : 0[m3]);
+		parameter<m3>      Verplaatst            := min_elem(CapaciteitReservering, WaterGevers), Descr = "Het volume dat de regel verplaatst.";
+
+		attribute<m3> Ontvangen (Polder) := IsGereserveerd && CapaciteitReservering > 0[m3] ? Verplaatst * (Capaciteit / CapaciteitReservering) : 0[m3];
+		attribute<m3> Afgestaan (Polder) := DoetMee && !IsGereserveerd && WaterGevers > 0[m3] ? Rest * (Verplaatst / WaterGevers) : 0[m3];
+		attribute<m3> Gewenst   (Polder) := Rest + Ontvangen - Afgestaan;
+	}
+
+	container V1 := /Templates/Waterbom/Rangorde_T(Rest, Capaciteit, DoetMee, Score_V1)
+	, Descr = "Eerst de polders waar bij volledige vulling de minste inwoners getroffen worden per m3 capaciteit. Inwoners staan hier voor de weerstand tegen verhuizen en zijn geen gemeten grootheid.";
+	attribute<Float64> Score_V1 (Polder) := Capaciteit > 0[m3] ? float64(InwonersVol / 1[Persoon]) / float64(Capaciteit / 1[m3]) : 1e30, Descr = "De getroffen inwoners bij volledige vulling per m3 capaciteit; een polder zonder capaciteit komt achteraan.";
+
+	container V2 := /Templates/Waterbom/Rangorde_T(Rest, Capaciteit, DoetMee, Score_V2)
+	, Descr = "Eerst de polders met de laagste schade bij volledige vulling per m3 capaciteit. De blootgestelde waarde staat ernaast in de effecten (#956).";
+	attribute<Float64> Score_V2 (Polder) := Capaciteit > 0[m3] ? float64(SchadeVol / 1[Eur]) / float64(Capaciteit / 1[m3]) : 1e30, Descr = "De schade bij volledige vulling in euro per m3 capaciteit; een polder zonder capaciteit komt achteraan.";
+
+	container V3
+	: Descr = "Elke polder vult tot dezelfde vulgraad van zijn bergingscapaciteit, het volume van het uitgangspeil tot de maximale waterstand: een polder met veel ruimte krijgt naar verhouding veel. Bereikbaar begrenst dat: een polder krijgt hooguit zijn eigen water plus wat de inlaat in het tijdvenster aanvoert. De vulgraad volgt exact uit de breekpunten waar die grens gaat gelden."
+	{
+		attribute<Float64> Volume_W   (Polder) := DoetMee ? float64(Basis/VolledigeVulling/Volume / 1[m3]) : 0d, Descr = "De bergingscapaciteit vanaf het uitgangspeil.";
+		attribute<Float64> Bereikbaar_W (Polder) := DoetMee ? float64((Rest + min_elem(Capaciteit, Inlaat)) / 1[m3]) : 0d, Descr = "Wat de polder binnen het tijdvenster hooguit kan hebben: zijn eigen water plus wat de inlaat aanvoert, niet boven de maximale waterstand.";
+		attribute<Float64> Breekpunt  (Polder) := DoetMee && Volume_W > 0d ? Bereikbaar_W / Volume_W : 1e30, Descr = "De vulgraad waarboven de grens van de inlaat gaat gelden.";
+		parameter<Float64> TeVerdelen_W := float64(TeVerdelen / 1[m3]);
+
+		unit<UInt32> Paar := combine(Polder, Polder)
+		{
+			attribute<Polder> P := first_rel;
+			attribute<Polder> Q := second_rel;
+			attribute<Float64> Bijdrage := DoetMee[Q] ? (Breekpunt[Q] <= Breekpunt[P] ? Bereikbaar_W[Q] : Breekpunt[P] * Volume_W[Q]) : 0d, Descr = "Wat Q bergt bij de vulgraad van het breekpunt van P.";
+		}
+
+		attribute<Float64> SomBijBreekpunt (Polder) := sum(Paar/Bijdrage, Paar/P), Descr = "Het water dat alle polders samen bergen bij de vulgraad van het breekpunt van deze polder.";
+		parameter<Float64> BreekpuntGrens := min(DoetMee && SomBijBreekpunt >= TeVerdelen_W ? Breekpunt : (0d / 0d)), Descr = "Het eerste breekpunt waarbij al het water past.";
+		parameter<Float64> Vast  := sum(DoetMee && Breekpunt < BreekpuntGrens ? Bereikbaar_W : 0d), Descr = "Wat de polders bergen die al aan hun grens zitten.";
+		parameter<Float64> Vrij  := sum(DoetMee && Breekpunt >= BreekpuntGrens ? Volume_W : 0d);
+		parameter<Float64> Vulgraad := Vrij > 0d ? (TeVerdelen_W - Vast) / Vrij : 0d, Descr = "De gemeenschappelijke vulgraad van de polders die niet aan hun grens zitten.";
+
+		attribute<m3> Gewenst (Polder) := DoetMee ? float32(min_elem(Vulgraad * Volume_W, Bereikbaar_W))[m3] : Rest;
+		parameter<m3> Verplaatst := sum(max_elem(Gewenst - Rest, 0[m3])), Descr = "Het volume dat de regel verplaatst.";
+	}
+
+	unit<UInt32> Tabel := combine(Verdeelregel, Polder)
+	, Descr = "Per verdeelregel en polder het gewenste volume, als invoer voor het transport (#955)."
+	{
+		attribute<Verdeelregel> Verdeelregel_rel := first_rel;
+		attribute<Polder>       Polder_rel       := second_rel;
+		attribute<m3>           Gewenst          := ='union_data(Tabel, ' + AsItemList(Verdeelregel/name + '/Gewenst') + ')';
+		attribute<m3>           Rest             := ../Rest[Polder_rel];
+		attribute<m3>           Ontvangen        := max_elem(Gewenst - Rest, 0[m3]);
+		attribute<m3>           Afgestaan        := max_elem(Rest - Gewenst, 0[m3]);
+	}
+
+	container Transport
+	: Descr = "Hoeveel van de gewenste verdeling binnen het tijdvenster te verplaatsen is (#955). Polders wisselen alleen water uit via de boezem van hun waterschap. Een polder die water moet afgeven, kan alleen meer pompen dan in R0 voor zover zijn gemaal in R0 door de maalstop stillag; overlaten en noodpompen zijn er tot de levering van Deltares niet. Een polder die water moet bergen, stopt met pompen en neemt via de inlaat water uit de boezem op; beide maken ruimte op de boezem vrij voor de gevers. Per boezem is het verplaatste volume het kleinste van wat de gevers kunnen afgeven en wat de ontvangers kunnen opnemen, aan beide kanten naar rato. Wat niet verplaatst kan worden, blijft bij de gever. De boezem ontvangt in elke regel hetzelfde als in R0."
+	{
+		unit<UInt32> Waterschap := Basis/Waterschap;
+		unit<UInt32> TabelBoezem := combine(Verdeelregel, Waterschap);
+
+		attribute<m3> KanAfgeven (Tabel) := min_elem(Tabel/Afgestaan, Balans/PerPolder/Maalstop[Tabel/Polder_rel]), Descr = "Wat de polder kan afgeven: zijn gemaal pompt hooguit wat het in R0 door de maalstop niet kwijt kon.";
+		attribute<m3> KanOpnemen (Tabel) := min_elem(Tabel/Ontvangen, Balans/PerPolder/Afgevoerd[Tabel/Polder_rel] + Inlaat[Tabel/Polder_rel]), Descr = "Wat de polder kan opnemen: wat zijn gemaal in R0 afvoerde en nu binnen houdt, plus wat de inlaat aanvoert.";
+		attribute<TabelBoezem> Boezem_rel (Tabel) := combine_data(TabelBoezem, Tabel/Verdeelregel_rel, Polder/Waterschap_rel[Tabel/Polder_rel]);
+
+		attribute<m3> Afgifte    (TabelBoezem) := sum(KanAfgeven, Boezem_rel);
+		attribute<m3> Opname     (TabelBoezem) := sum(KanOpnemen, Boezem_rel);
+		attribute<m3> Verplaatst (TabelBoezem) := min_elem(Afgifte, Opname), Descr = "Het volume dat binnen de boezem van gevers naar ontvangers gaat.";
+
+		attribute<m3> Afgegeven   (Tabel) := Afgifte[Boezem_rel] > 0[m3] ? KanAfgeven * (Verplaatst[Boezem_rel] / Afgifte[Boezem_rel]) : 0[m3];
+		attribute<m3> Opgenomen   (Tabel) := Opname[Boezem_rel]  > 0[m3] ? KanOpnemen * (Verplaatst[Boezem_rel] / Opname[Boezem_rel])  : 0[m3];
+		attribute<m3> Gerealiseerd (Tabel) := Tabel/Rest + Opgenomen - Afgegeven, Descr = "Het volume dat na het transport in de polder staat.";
+		attribute<m3> NietVerplaatst (Tabel) := Tabel/Afgestaan - Afgegeven, Descr = "Wat de regel uit de polder wilde halen maar niet weg kon; het restvolume van #950.";
+
+		attribute<m3> Gewenst_Verplaatst (Verdeelregel) := sum(Tabel/Ontvangen, Tabel/Verdeelregel_rel), Descr = "Wat de regel wil verplaatsen.";
+		attribute<m3> Werkelijk_Verplaatst (Verdeelregel) := sum(Verplaatst, TabelBoezem/first_rel), Descr = "Wat binnen het tijdvenster verplaatst wordt.";
+
+		container Waterbalans
+		: Descr = "De waterbalans per regel en per boezem: de neerslag is wat de boezem ontvangt plus wat na het transport in de polders staat."
+		{
+			attribute<m3>      Neerslag      (TabelBoezem) := Balans/PerBoezem/Neerslag[TabelBoezem/second_rel];
+			attribute<m3>      Boezem        (TabelBoezem) := Balans/PerBoezem/Ontvangen[TabelBoezem/second_rel];
+			attribute<m3>      InPolders     (TabelBoezem) := sum(Gerealiseerd, Boezem_rel);
+			attribute<Float64> Verschil      (TabelBoezem) := abs(float64((Neerslag - Boezem - InPolders) / 1[m3])) / max_elem(float64(Neerslag / 1[m3]), 1d);
+			parameter<Float64> MaxVerschil   := max(Verschil), IntegrityCheck = "this < 0.0001", Descr = "Het grootste verschil over regels en boezems; sluit de balans niet tot op een tienduizendste, dan faalt de controle.";
+		}
+
+		container Kaart := for_each_ne(Verdeelregel/name, '/Templates/Waterbom/Inundatie_T(Gerealiseerd[value(uint32(ID(Polder)) + ' + string(ID(Verdeelregel)) + ' * #Polder, Tabel)])')
+		, Descr = "De waterstand en de diepte per regel na het transport.";
+	}
+
+	container Controle
+	: Descr = "Verdeelt elke regel precies het water van R0? De som van het gewenste volume per regel tegen de som van R0."
+	{
+		attribute<m3>      Som       (Verdeelregel) := sum(Tabel/Gewenst, Tabel/Verdeelregel_rel);
+		attribute<m3>      Verplaatst (Verdeelregel) := sum(Tabel/Ontvangen, Tabel/Verdeelregel_rel);
+		attribute<Float64> Afwijking (Verdeelregel) := abs(float64((Som - sum(Rest)) / 1[m3])) / max_elem(float64(sum(Rest) / 1[m3]), 1d);
+		parameter<Float64> MaxAfwijking := max(Afwijking), IntegrityCheck = "this < 0.0001", Descr = "De grootste afwijking over de regels; boven een tienduizendste faalt de controle.";
+		parameter<UInt32>  AantalV1Gelijk := sum(uint32(DoetMee && Capaciteit > 0[m3] && InwonersVol <= 0[Persoon])), Descr = "Het aantal polders met capaciteit en zonder getroffen inwoners bij volledige vulling; die staan in V1 gelijk en volgen het maaiveld.";
+		attribute<UInt32>  AantalBovenMax (Verdeelregel) := sum(uint32(Tabel/Gewenst > Tabel/Rest + ../Capaciteit[Tabel/Polder_rel] + 1[m3]), Tabel/Verdeelregel_rel), Descr = "Het aantal polders dat meer krijgt dan zijn capaciteit; hoort nul te zijn.";
+	}
+}
