@@ -268,12 +268,14 @@ Template Zichtjaar_T
 		, Descr = "Verblijfsrecreatie mee legen in de gesloopte cellen, conform wonen en werken (#596). Leeg zonder de sector, want dan bestaat VerblijfsrecreatieK niet (pbl-nl/model-RSopen#53).";
 
 		container Wind
-		: Descr = "Windmolens in dit zichtjaar. Twee dingen kunnen ze wegnemen: de afschrijving op leeftijd en de sloop, net als bij wonen, werken, verblijfsrecreatie en zon; zonder de sloop bleef een turbine staan in een cel waar nieuwe natuur werd opgelegd, telde hij mee als gerealiseerd vermogen in de restclaim en legde hij met zijn werpafstandsbuffer ruimte vast."
+		: Descr = "Windmolens in dit zichtjaar. Twee dingen kunnen ze wegnemen: de afschrijving op leeftijd (alleen met ModelParameters/Wind/WindmolenVervangingOpPlek op FALSE, anders wordt de turbine op zijn plek vervangen) en de sloop, net als bij wonen, werken, verblijfsrecreatie en zon; zonder de sloop bleef een turbine staan in een cel waar nieuwe natuur werd opgelegd, telde hij mee als gerealiseerd vermogen in de restclaim en legde hij met zijn werpafstandsbuffer ruimte vast."
 		{
-			attribute<Bool>  MoetWindmolenAfgebrokenWorden (CompactedAdminDomain) := jaartal_ingebruikname_0 + ModelParameters/Wind/WindmolenAfschrijving < UInt16(right(name, 4)), Descr = "Als de jaartal ingebruikname + afschrijving kleiner is dan het zichtjaar, moet de windmolen worden afgebroken";
+			attribute<Bool>  MoetWindmolenAfgebrokenWorden (CompactedAdminDomain) := IsWindmolenAfgeschreven && !ModelParameters/Wind/WindmolenVervangingOpPlek, Descr = "Is de windmolen afgeschreven en blijft hij er niet staan? Dan moet hij worden afgebroken.";
+			attribute<Bool>  IsWindmolenAfgeschreven        (CompactedAdminDomain) := jaartal_ingebruikname_0 + ModelParameters/Wind/WindmolenAfschrijving < UInt16(right(name, 4)), Descr = "Als de jaartal ingebruikname + afschrijving kleiner is dan het zichtjaar, is de windmolen afgeschreven en wordt hij vervangen of afgebroken, naar ModelParameters/Wind/WindmolenVervangingOpPlek.";
+			attribute<Bool>  WordtWindmolenVervangen        (CompactedAdminDomain) := IsWindmolenAfgeschreven && ModelParameters/Wind/WindmolenVervangingOpPlek, Descr = "Is de windmolen afgeschreven en wordt hij op zijn plek vervangen? Dan houdt hij zijn vermogen en zijn afmetingen en krijgt hij het zichtjaar als jaartal van ingebruikname.";
 			attribute<Yr>    jaartal_ingebruikname_0 (CompactedAdminDomain) := StateVoorAllocatie0/Wind/jaartal_ingebruikname, Descr = "Het jaartal van ingebruikname van de windmolen in het vorige zichtjaar";
 			attribute<Bool>  WijktVoorSloop        (CompactedAdminDomain) := WordtGesloopt && first(lowercase(Time/Zichtjaar/name)) == lowercase(name), Descr = "Wijkt de turbine voor de sloop? Alleen in het eerste zichtjaar, conform de andere sectoren; daarna houdt de zeef de cel leeg.";
-			attribute<Yr>    jaartal_ingebruikname (CompactedAdminDomain) := WijktVoorSloop ? (0/0)[Yr] : ModelParameters/SectorAllocRegio/Uq_Sectors/HasWindSector && MoetWindmolenAfgebrokenWorden ? (0/0)[Yr] : jaartal_ingebruikname_0, Descr = "Het jaartal van ingebruikname van de windmolen in dit zichtjaar, of undefined als de windmolen is afgebroken";
+			attribute<Yr>    jaartal_ingebruikname (CompactedAdminDomain) := WijktVoorSloop ? (0/0)[Yr] : ModelParameters/SectorAllocRegio/Uq_Sectors/HasWindSector && MoetWindmolenAfgebrokenWorden ? (0/0)[Yr] : ModelParameters/SectorAllocRegio/Uq_Sectors/HasWindSector && WordtWindmolenVervangen ? UInt16(right(name, 4))[Yr] : jaartal_ingebruikname_0, Descr = "Het jaartal van ingebruikname van de windmolen in dit zichtjaar: het zichtjaar zelf als hij op zijn plek wordt vervangen, of undefined als de windmolen is afgebroken";
 			attribute<MW>    Totaal                (CompactedAdminDomain) := =NOT(ModelParameters/SectorAllocRegio/Uq_Sectors/HasWindSector)
 			                                                                 ? 'WijktVoorSloop ? 0[MW] : collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, /BaseData/StartState/StateBasisjaar/src/Wind/Totaal)'
 			                                                                 : 'WijktVoorSloop || ModelParameters/SectorAllocRegio/Uq_Sectors/HasWindSector && MoetWindmolenAfgebrokenWorden
@@ -284,10 +286,19 @@ Template Zichtjaar_T
 			attribute<Meter> Rotordiameter         (CompactedAdminDomain) := WijktVoorSloop || ModelParameters/SectorAllocRegio/Uq_Sectors/HasWindSector && MoetWindmolenAfgebrokenWorden ? null_f[Meter] : StateVoorAllocatie0/Wind/Rotordiameter, Descr = "De Rotordiameter van de windmolen in dit zichtjaar, of undefined als de windmolen is afgebroken";
 		}
 
+		container ZonVervanging
+		: Descr = "De vervanging van de panelen van de zonnevelden sinds het vorige zichtjaar (#943). Een bestaand park is gebouwd in het jaar uit SourceData/Energie/Zon, een nieuw veld in het zichtjaar waarin de allocatie het aan zon gaf (Landgebruik/JaarVerandering). Bereikt een veld ModelParameters/Zon/Levensduur, dan krijgt het de panelen van het jaar van vervanging en groeit zijn vermogen met Factor."
+		{
+			attribute<Yr>      BouwjaarBRT        (CompactedAdminDomain) := collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, /SourceData/Energie/Zon/Zonnevelden_polygonen/AdminDomain/Bouwjaar), Descr = "Het bouwjaar van het park uit de BRT in de cel.";
+			attribute<Bool>    IsZonDoorAllocatie (CompactedAdminDomain) := DoorAllocatieGegeven && MakeDefined(lowercase(/Classifications/Actor/Sector/xSubsector/Sector_name[StateVoorAllocatie0/SubSector_rel]) == lowercase('Zon'), FALSE), Descr = "Gaf de allocatie de cel aan zon? Dan is een nieuw veld in dat zichtjaar gebouwd.";
+			attribute<Yr>      Bouwjaar           (CompactedAdminDomain) := IsDefined(BouwjaarBRT) ? BouwjaarBRT : (IsZonDoorAllocatie ? StateVoorAllocatie0/Landgebruik/JaarVerandering : (0/0)[Yr]), Descr = "Een park uit de BRT houdt zijn bouwjaar, ook als de allocatie de cel opnieuw aan zon geeft: zo'n cel houdt het vermogen van zijn ondergrens en krijgt dus geen nieuwe panelen, en PotentieleStates/PerSectorxSubsector_T rekent die ondergrens ook met het bouwjaar uit de BRT. Een park dat eerst iets anders werd en later weer zon, telt daardoor ook met het bouwjaar uit de BRT.";
+			attribute<Float32> Factor             (CompactedAdminDomain) := = 'MakeDefined(/ModelParameters/Zon/Vervanging/' + name + '/Factor[value(Bouwjaar, /ModelParameters/Zon/PerJaar)], 1f)', Descr = "Hoeveel het vermogen in de cel groeit door vervanging sinds het vorige zichtjaar; 1 waar niets vervangen wordt of geen bouwjaar is.";
+		}
+
 		container          Zon                                    := = ModelParameters/SectorAllocRegio/Uq_Sectors/HasZonSector
-		                                                             ? 'for_each_nedv(ZonK/Subsector_name, '+quote(Legen_Expr+'StateVoorAllocatie0/Zon/')+'+ZonK/Subsector_name, CompactedAdminDomain, float32)'
+		                                                             ? 'for_each_nedv(ZonKlasses/name, '+quote(Legen_Expr+'StateVoorAllocatie0/Zon/')+'+ZonKlasses/name+'+quote(' * ZonVervanging/Factor')+', CompactedAdminDomain, float32)'
 		                                                             : '/Templates/Leeg'
-		, Descr = "Zonnevelden mee legen in de gesloopte cellen, conform wonen en werken (#596). Leeg zonder de sector, want dan bestaat ZonK niet (pbl-nl/model-RSopen#53).";
+		, Descr = "Zonnevelden mee legen in de gesloopte cellen, per subsector van zon (#942), conform wonen en werken (#596), en het vermogen laten groeien met de vervanging van de panelen (ZonVervanging, #943). Leeg zonder de sector, want dan bestaat de stand van zon niet (pbl-nl/model-RSopen#53).";
 
 		
 		container RestClaims
@@ -454,7 +465,7 @@ Template Zichtjaar_T
 			for_each_neidvn(
 				 StandVar/path
 				, 'ReadStand_UNCHECKED/'+StandVar/path
-				, StandVar/IsLandbouw || StandVar/IsStedelijkGroen || (NOT(/ModelParameters/SectorAllocRegio/Uq_Sectors/HasWonenSector) && StandVar/name == 'OP_rel') ? '' : 'not(all(IsNull(this))) && not(all(IsZero(this)))' + (StandVar/name == 'OP_rel' || StandVar/name == 'SubSector_rel' || StandVar/name == 'Landgebruik_Type' ? ' && LegendaKlopt' : '') + (StandVar/name == 'SubSector_rel' && /ModelParameters/SectorAllocRegio/Uq_Sectors/HasLandbouwSector ? ' && LandbouwStandKlopt' : '')
+				, StandVar/IsLandbouw || StandVar/IsStedelijkGroen || StandVar/IsZon || (NOT(/ModelParameters/SectorAllocRegio/Uq_Sectors/HasWonenSector) && StandVar/name == 'OP_rel') ? '' : 'not(all(IsNull(this))) && not(all(IsZero(this)))' + (StandVar/name == 'OP_rel' || StandVar/name == 'SubSector_rel' || StandVar/name == 'Landgebruik_Type' ? ' && LegendaKlopt' : '') + (StandVar/name == 'SubSector_rel' && /ModelParameters/SectorAllocRegio/Uq_Sectors/HasLandbouwSector ? ' && LandbouwStandKlopt' : '')
 				, AdminDomain
 				, StandVar
 				, StandVar/unit_name
@@ -677,7 +688,7 @@ Template Zichtjaar_T
 			for_each_neidvnat(
 				StandVar/path
 				, 'CalcStand/'+StandVar/path
-				, StandVar/IsLandbouw || StandVar/IsStedelijkGroen || (NOT(/Modelparameters/SectorAllocRegio/Uq_Sectors/HasWonenSector) && StandVar/name == 'OP_rel') ? '' : 'not(all(IsNull(this))) && not(all(IsZero(this)))' + (StandVar/name == 'SubSector_rel' && /Modelparameters/SectorAllocRegio/Uq_Sectors/HasLandbouwSector ? ' && LandbouwStandKlopt' : '')
+				, StandVar/IsLandbouw || StandVar/IsStedelijkGroen || StandVar/IsZon || (NOT(/Modelparameters/SectorAllocRegio/Uq_Sectors/HasWonenSector) && StandVar/name == 'OP_rel') ? '' : 'not(all(IsNull(this))) && not(all(IsZero(this)))' + (StandVar/name == 'SubSector_rel' && /Modelparameters/SectorAllocRegio/Uq_Sectors/HasLandbouwSector ? ' && LandbouwStandKlopt' : '')
 				, AdminDomain
 				, StandVar
 				, StandVar/unit_name
@@ -910,6 +921,22 @@ Template Zichtjaar_T
 
 		attribute<Bool>   AlGealloceerdVoorDitZichtjaar (AdminDomain) := recollect_by_cond(AdminDomain/IsCompactedDomain, /Classifications/Actor/Sector/xSubsector/LegtCelVast[StateVoorAllocatie/SubSector_rel]), Descr = "Wat er bij de start van dit zichtjaar al lag: wat eerdere zichtjaren alloceerden, en in het eerste zichtjaar de BAG-nieuwbouw, die in StartState_metBAGnieuwbouw een label krijgt. De vormtoetsen in Iter_Allocatie trekken dit eraf, zodat clusters binnen een zichtjaar kunnen aangroeien maar niet over zichtjaren heen (#643); de BAG-nieuwbouw tellen ze via IsBAGnieuwbouw weer mee (#899). Staat hier en niet in de iteratie zelf, want binnen een zichtjaar is dit constant.";
 		attribute<Bool>   IsBAGnieuwbouw   (AdminDomain) := recollect_by_cond(AdminDomain/IsCompactedDomain, /Classifications/Actor/Sector/xSubsector/LegtCelVast[ThisCasus/StartState_metBAGnieuwbouw/SubSector_rel]), Descr = "De cellen die in de startstand een label voor BAG-nieuwbouw hebben (StartState_metBAGnieuwbouw). De vormtoetsen in Iter_Allocatie tellen ze in elk zichtjaar mee, voor de beukmaat en de clusteromvang, zodat een open cel in een wijk van de laatste jaren als inbreiding gebouwd kan worden (#899).";
+
+		container ZonOverigeGrondVooraf
+		: Descr = "De vrije grond voor zon op overige grond die de vormtoets van zon doorstaat als hij in een keer helemaal zonneveld wordt, op de stand aan het begin van het zichtjaar. Zon op overige grond alloceert alleen hierop (IterSubsector_T/Beschikbaar_Init), zodat een iteratie geen verspreide cellen kiest die de vormtoets afwijst en die de rest van het zichtjaar uitgesloten blijven (#643). De vormtoets is een kopie van die in Iter_T/Iter_Allocatie voor zon; een wijziging daar hoort hier ook. Alleen de overige grond zelf en de BAG-nieuwbouw tellen mee, want vrije landbouwgrond ernaast helpt alleen als zon op landbouwgrond die cellen in dezelfde iteratie neemt (#942)."
+		{
+			attribute<Bool>    IsVrij    (AdminDomain) := ='MakeDefined(recollect_by_cond(AdminDomain/IsCompactedDomain, ThisVariantData/PotentieleState/'+Context/ThisZichtjaar_name+'/per_SectorxSubsectoren/Zon/OverigeGrond/IsBeschikbaar_zichtjaar && !/Classifications/Actor/Sector/xSubsector/LegtCelVast[StateVoorAllocatie/SubSector_rel]), FALSE)', Descr = "Laat de zeef van dit zichtjaar zon op overige grond toe, en is de cel aan het begin van het zichtjaar niet vastgelegd, zoals in IterSubsector_T/Beschikbaar_Init.";
+			attribute<Bool>    Basis     (AdminDomain) := IsVrij || IsBAGnieuwbouw, Descr = "De vrije grond plus de BAG-nieuwbouw, die de vormtoets van zon ook als aanhechting telt (Iter_Allocatie/Gealloceerd_EerdereIters, #899).";
+			attribute<Bool>    Eroded    (AdminDomain) := potential(float32(Basis), /Geography/Distmatrices_25m/pot25m/binair) >= /ModelParameters/Advanced/MorfologischeCleaning_BuurCellen_Zon + 1f, Descr = "De breedte-eis van de vormtoets: de cel en minstens MorfologischeCleaning_BuurCellen_Zon buren liggen in Basis.";
+			attribute<Bool>    Dilated   (AdminDomain) := potential(float32(Eroded), /Geography/Distmatrices_25m/pot25m/binair) >= 1f, Descr = "Een cel met een buur die de breedte-eis haalt.";
+			attribute<Bool>    Cleaned   (AdminDomain) := Basis && Dilated, Descr = "De cellen van Basis die de breedte-eis halen.";
+			unit<UInt32>       Veld      := district_8(Cleaned), Descr = "De aaneengesloten stukken van Cleaned, met 8-connectiviteit zoals in de vormtoets."
+			{
+				attribute<ha>  Oppervlakte := pcount(Districts)[float32] * AdminDomain/NrHaPerCell;
+			}
+			attribute<Bool>    Doorstaat (AdminDomain) := IsVrij && Cleaned && Veld/Oppervlakte[Veld/Districts] >= (/BaseData/Grondgebruik/BRT/IsWoonkern/Per_AdminDomain ? /ModelParameters/Advanced/Minimum_alloc_group_size_Binnenstedelijk_Zon : /ModelParameters/Advanced/Minimum_alloc_group_size_Buitenstedelijk_Zon)
+			, Descr = "Vrije grond die de breedte-eis haalt en in een stuk ligt van minstens Minimum_alloc_group_size_Buitenstedelijk_Zon, in een woonkern Minimum_alloc_group_size_Binnenstedelijk_Zon.";
+		}
 
 		container TredeDynamischeUrbanContour
 		: Descr = "De trede-ladders van dit zichtjaar, opgebouwd op een bestaand bebouwd gebied dat meegroeit met wat het model in eerdere zichtjaren heeft gebouwd (#749), voor zover dat aan een woonkern vastzit (#862). Hier en niet in VariantData, want de

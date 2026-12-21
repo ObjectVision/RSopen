@@ -10,10 +10,12 @@
 // Inlezen van de zonnevelden polygonen uit de BRT grondgebruikskaart. Deze zijn al gefilterd op functie
 // terrein_vlak_zonnepark en samengevoegd tot één laag. Berekenen van het vermogen van elk zonneveld polygon op
 // basis van de oppervlakte en de modelparameter voor vermogen per hectare. Toekennen van het vermogen van het
-// zonneveld aan de cellen in het AdminDomain. Buiten het studiegebied is het vermogen 0.
+// zonneveld aan de cellen in het AdminDomain. Buiten het studiegebied is het vermogen 0. Afleiden van het
+// bouwjaar van elk park uit vijf jaargangen van de BRT, voor de vervanging van de panelen (#943).
 //
 // Onderdeel: SourceData: energie
 // Herkomst: data Capaciteitsfactoren zon en wind (2026; Universiteit Utrecht (Space for Energy), juli 2026);
+//   BRT TOP10NL zonneparken in vijf jaargangen 2022 tot en met 2026 (Kadaster via PDOK, uitgesneden december 2026);
 //   kennis en rekenregels: geen rekenregels; inlezen
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -26,6 +28,8 @@ container Zon
 		attribute<rdc_meter> geometry (poly) := SourceData/Grondgebruik/BRT/Compleet/MakeLosseCat_functioneel_gebied/terrein_vlakken_zonnepark/combined_vlak/geometry;
 		attribute<ha> area := convert(area(geometry, meter2_f64), ha);
 		attribute<MW> Vermogen := area * ModelParameters/zon/Vermogen_ha, Descr = "Berekenen van het vermogen van elk zonneveld polygon op basis van de oppervlakte en de modelparameter voor vermogen per hectare.";
+		attribute<UInt32> AantalKoppelingen := sum(uint32(Koppeling/Telt), Koppeling/first_rel), Descr = "Met hoeveel parken uit de jaargangen van de BRT het park gekoppeld is (Koppeling); nul betekent dat het bouwjaar terugvalt op het jaar van de gelezen jaargang.";
+		attribute<yr> Bouwjaar := AantalKoppelingen > 0 ? min(Koppeling/Telt ? Koppeling/Bouwjaar : (0/0)[yr], Koppeling/first_rel) : uint16(left(ModelParameters/BRT_file_date, 4))[yr], Descr = "Het jaar waarin het park gebouwd is, voor zijn vervanging na ModelParameters/Zon/Levensduur (#943): het vroegste jaar van de bronactualiteit over de parken uit de jaargangen waarmee het gekoppeld is. Een bovengrens: 2019 betekent 2019 of eerder. Een park zonder koppeling krijgt het jaar van de gelezen jaargang, want toen lag het er.";
 		
 		attribute<.> Per_AllocDomain (AllocDomain) := poly2grid(geometry, AllocDomain);
 		attribute<.> Per_AdminDomain (AdminDomain) := poly2grid(geometry, AdminDomain);
@@ -35,6 +39,7 @@ container Zon
 			attribute<MW>     VermogenProject    := ../Vermogen[../Per_AdminDomain];
 			attribute<uint64> CountCellenProject := pcount(Per_AdminDomain)[../Per_AdminDomain];
 			attribute<MW>     Vermogen           := MakeDefined(VermogenProject / CountCellenProject[float32], 0[MW]), Descr = "Toekennen van het vermogen van het zonneveld aan de cellen in het AdminDomain. Buiten het studiegebied is het vermogen 0.";
+			attribute<yr>     Bouwjaar           := ../Bouwjaar[../Per_AdminDomain], Descr = "Het bouwjaar van het park in de cel; leeg waar geen park ligt. Templates/Allocatie/Zichtjaar_T leest het voor de vervanging van de panelen (#943).";
 		}
 		
 		unit<IPoint> AllocDomain := Geography/AllocDomain
@@ -43,6 +48,44 @@ container Zon
 			attribute<uint64> CountCellenProject := pcount(Per_AllocDomain)[../Per_AllocDomain];
 			attribute<MW> Vermogen := MakeDefined( VermogenProject / CountCellenProject[float32], 0[MW]), Descr = "Toekennen van het vermogen van het zonneveld aan de cellen in het AllocDomain. Buiten het studiegebied is het vermogen 0.";
 		}
+	}
+
+	container Jaargangen
+	: StorageName     = "%RSo_DataDir%/Grondgebruik/BRT/top10nl_zonnepark_jaargangen.gpkg"
+	, StorageType     = "gdal.vect"
+	, StorageReadOnly = "True"
+	, DialogData      = "rdc_meter"
+	, Source          = "BRT TOP10NL, functioneel gebied zonnepark uit de lagen vlak en multivlak van de jaargangen 20220321, 20240130, 20240604, 20250318 en 20260601 (Kadaster, via PDOK), uitgesneden op 14 december 2026"
+	, Descr           = "De zonneparken uit vijf jaargangen van de BRT in een laag, met per park de jaargang, de bronlaag, het lokaalid en de bronactualiteit, de datum van de luchtfoto waarop het park is ingetekend. Daaruit volgt het bouwjaar van de bestaande parken (#943)."
+	{
+		unit<UInt32> zonnepark
+		{
+			attribute<rdc_meter>   geometry (poly);
+			attribute<String>      jaargang;
+			attribute<String>      lokaalid;
+			attribute<String>      bronactualiteit;
+
+			attribute<yr>          Jaar            := uint16(left(bronactualiteit, 4))[yr], Descr = "Het jaar van de bronactualiteit: het park lag er toen al.";
+			attribute<meter2_f64>  Opp             := area(geometry, meter2_f64);
+			attribute<PerLokaalid> PerLokaalid_rel := rlookup(lokaalid, PerLokaalid/values);
+			attribute<Bool>        IsGelezen       := jaargang == ModelParameters/BRT_file_date, Descr = "Staat het park in de jaargang die SourceData/Grondgebruik/BRT leest?";
+			attribute<Bool>        IsWees          := !PerLokaalid/HeeftGelezen[PerLokaalid_rel], Descr = "Komt het lokaalid in de gelezen jaargang niet meer voor? Zo'n park geeft zijn bouwjaar door aan het park dat het bedekt.";
+		}
+	}
+
+	unit<UInt32> PerLokaalid := unique(Jaargangen/zonnepark/lokaalid)
+	{
+		attribute<yr>   Bouwjaar     := min(Jaargangen/zonnepark/Jaar, Jaargangen/zonnepark/PerLokaalid_rel), Descr = "Het vroegste jaar van de bronactualiteit van het lokaalid over alle jaargangen.";
+		attribute<Bool> HeeftGelezen := sum(uint32(Jaargangen/zonnepark/IsGelezen), Jaargangen/zonnepark/PerLokaalid_rel) > 0, Descr = "Komt het lokaalid voor in de jaargang die het model leest?";
+	}
+
+	unit<UInt32> Koppeling := geos_overlay_polygon(Zonnevelden_polygonen/geometry, Jaargangen/zonnepark/geometry)
+	, Descr = "De doorsneden van de parken die het model leest met de parken uit alle jaargangen van de BRT, waarmee Zonnevelden_polygonen zijn bouwjaar krijgt (#943). Het model leest de parken zonder lokaalid, dus ook het park met hetzelfde lokaalid wordt op overlap gevonden."
+	{
+		attribute<meter2_f64> Opp       := area(geometry, meter2_f64);
+		attribute<meter2_f64> OppModel  := area(Zonnevelden_polygonen/geometry, meter2_f64)[first_rel];
+		attribute<Bool>       Telt      := Opp >= float64(ModelParameters/Zon/MinAandeelOverlapBouwjaar) * min_elem(OppModel, Jaargangen/zonnepark/Opp[second_rel]) && (Jaargangen/zonnepark/IsGelezen || Jaargangen/zonnepark/IsWees)[second_rel], Descr = "Hoort het park uit de jaargang bij het park van het model? De doorsnede bedekt minstens ModelParameters/Zon/MinAandeelOverlapBouwjaar van het kleinste van de twee, en het park uit de jaargang staat in de gelezen jaargang of heeft een lokaalid dat daar niet meer voorkomt.";
+		attribute<yr>         Bouwjaar  := PerLokaalid/Bouwjaar[Jaargangen/zonnepark/PerLokaalid_rel[second_rel]], Descr = "Het vroegste jaar van het lokaalid van het park uit de jaargang.";
 	}
 
 	attribute<float32> Solar_capacity_factor (AdminDomain) : StorageName = "%RSo_DataDir%/Energie/solar_capacity_factor_rdc.tif", StorageReadOnly = "TRUE", StorageType = "gdal.grid"
