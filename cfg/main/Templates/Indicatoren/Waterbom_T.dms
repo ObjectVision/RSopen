@@ -16,7 +16,7 @@
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 Template Waterbom_T
-: Descr = "De effecten van de Waterbom (#956) in dit basisjaar of zichtjaar, binnen het rekengebied uit ModelParameters/Waterbom. Blootstelling zegt wat er staat en hangt niet van de diepte af; Effecten_T zegt wat een dieptekaart van de Waterbom daarvan raakt: getroffen inwoners, blootgestelde waarde, schade en nat oppervlak. PerKaart, KaartPolder en Ruimtebeslag zetten de dieptekaarten van de verdeling naast elkaar, Polderlaag schrijft ze per polder als GeoPackage en GeoParquet, en Kaarten schrijft in het basisjaar de diepte per cel en de reservering als tif (#957). De waterbalans en de verdeling over de polders veranderen niet met het jaar (#956), dus dezelfde dieptekaart komt op de stand van het basisjaar en op die van een zichtjaar."
+: Descr = "De effecten van de Waterbom (#956) in dit basisjaar of zichtjaar, binnen het rekengebied uit ModelParameters/Waterbom. Invoer is wat de Waterbom uit het jaar leest, levend of uit de tifs van Write_Invoer (#957). Blootstelling zegt wat er staat en hangt niet van de diepte af; Effecten_T zegt wat een dieptekaart van de Waterbom daarvan raakt: getroffen inwoners, blootgestelde waarde, schade en nat oppervlak. PerKaart, KaartPolder en Ruimtebeslag zetten de dieptekaarten van de verdeling naast elkaar, Polderlaag schrijft ze per polder als GeoPackage en GeoParquet, en Kaarten schrijft in het basisjaar de diepte per cel en de reservering als tif (#957). De waterbalans en de verdeling over de polders veranderen niet met het jaar (#956), dus dezelfde dieptekaart komt op de stand van het basisjaar en op die van een zichtjaar."
 {
 	//
 	parameter<String> Zichtjaar_name;
@@ -32,18 +32,45 @@ Template Waterbom_T
 	parameter<String> StorageStr_Tabel        := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_@V@_'+Zichtjaar_name+'_'+/ModelParameters/StudyArea+'.csv', Descr = "De tabellen van de Waterbom; @V@ is de naam van de tabel.";
 	parameter<String> StorageStr_Kaart        := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_@V@_'+/ModelParameters/StudyArea+'.tif', Descr = "De kaarten die niet van het jaar afhangen, de diepte en de reservering (#957), zonder jaar in de naam; @V@ is de soort kaart en de variant.";
 	parameter<String> StorageStr_Polders      := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_Polders_'+Zichtjaar_name+'_'+/ModelParameters/StudyArea, Descr = "De polderlaag van #957 zonder extensie, die als gpkg en als parquet wordt geschreven.";
+	parameter<String> StorageStr_Invoer       := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_Invoer/@V@_'+Zichtjaar_name+'_'+/ModelParameters/StudyArea+'.tif', Descr = "De kaarten van het jaar die de Waterbom op de uitsnede wegschrijft (Invoer); @V@ is de kaart.";
 
+	container Invoer := = /ModelParameters/IndicatorenOntkoppeld ? 'Read_T()' : 'Calc'
+	, Descr = "Wat de Waterbom uit het jaar leest, op de uitsnede (#957). Met ModelParameters/IndicatorenOntkoppeld op TRUE zijn dat de tifs die Write_Invoer in een eerder proces schreef, zodat Generate de landelijke keten van het jaar niet rekent; anders is het Calc, levend uit het jaar. Geen fingerprint, net als bij de ketens: bestaat de tif, dan wordt hij gelezen, dus na een nieuwe allocatie hoort Write_Invoer opnieuw.";
+
+	container Calc
+	: Descr = "De inwoners, de woningen, de banen en het landgebruik van het jaar, en onder Schade de kaarten die het schadesjabloon uit de overstromingsschade leest (Jaar/Levend in SchadeBijDiepte_T), levend uit het jaar op de uitsnede."
+	{
+		attribute<Persoon> Inwoners (Uitsnede) := ThisYear/Bevolking/Inwoners[Uitsnede/AdminDomain_rel];
+		attribute<Woning>  Woningen (Uitsnede) := ThisYear/Stand/Aantal_Woningen_Totaal[Uitsnede/AdminDomain_rel];
+		attribute<Job>     Banen    (Uitsnede) := ThisYear/Stand/Aantal_Banen_Totaal[Uitsnede/AdminDomain_rel];
+		attribute</Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding> Landgebruik (Uitsnede) := ThisYear/LandgebruikskaartNL2120/Result_Hoofdklasse_ZonderVerharding[Uitsnede/AdminDomain_rel];
+		container Schade := for_each_nedv(Blootstelling/Waarde/Jaar/Kaart/name, 'Blootstelling/Waarde/Jaar/Levend/' + Blootstelling/Waarde/Jaar/Kaart/name, Uitsnede, Float32), Descr = "De blootstelling per SSM-categorie en de bouwwijze, de kaarten van Jaar/Levend in het schadesjabloon. Elke aanroep van het sjabloon in de Waterbom krijgt Invoer/Schade als JaarPad.";
+	}
+
+	container Write
+	: Descr = "Calc als tif per kaart onder Indicatoren/<casus>/Waterbom_Invoer, voor Read_T."
+	{
+		attribute<Persoon> Inwoners (Uitsnede) := Calc/Inwoners, StorageName = "=replace(StorageStr_Invoer, '@V@', 'Inwoners')", StorageType = "gdalwrite.grid";
+		attribute<Woning>  Woningen (Uitsnede) := Calc/Woningen, StorageName = "=replace(StorageStr_Invoer, '@V@', 'Woningen')", StorageType = "gdalwrite.grid";
+		attribute<Job>     Banen    (Uitsnede) := Calc/Banen, StorageName = "=replace(StorageStr_Invoer, '@V@', 'Banen')", StorageType = "gdalwrite.grid";
+		attribute</Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding> Landgebruik (Uitsnede) := Calc/Landgebruik, StorageName = "=replace(StorageStr_Invoer, '@V@', 'Landgebruik')", StorageType = "gdalwrite.grid";
+		container Schade := for_each_nedvat(Blootstelling/Waarde/Jaar/Kaart/name, 'Calc/Schade/' + Blootstelling/Waarde/Jaar/Kaart/name, Uitsnede, Float32, replace(StorageStr_Invoer, '@V@', 'Schade_' + Blootstelling/Waarde/Jaar/Kaart/name), 'gdalwrite.grid');
+	}
+
+	parameter<String> Write_Invoer := 'Ready'
+	, ExplicitSuppliers = "='Write/Inwoners;Write/Woningen;Write/Banen;Write/Landgebruik;' + AsList('Write/Schade/' + Blootstelling/Waarde/Jaar/Kaart/name, ';')"
+	, Descr = "Schrijft de invoer van dit jaar in een eigen proces, voor een Generate met ModelParameters/IndicatorenOntkoppeld op TRUE. Een zichtjaar leest ook de invoer van het basisjaar, dus die van het basisjaar hoort er dan ook te staan.";
 	container Blootstelling
 	: Descr = "Wat er in dit jaar staat, los van de diepte: de grondslag van de effecten en van de vergelijking tussen het basisjaar en een zichtjaar (#956)."
 	{
-		attribute<Persoon> Inwoners      (Uitsnede) := ThisYear/Bevolking/Inwoners[Uitsnede/AdminDomain_rel];
-		attribute<Woning>  Woningen      (Uitsnede) := ThisYear/Stand/Aantal_Woningen_Totaal[Uitsnede/AdminDomain_rel];
-		attribute<Job>     Banen         (Uitsnede) := ThisYear/Stand/Aantal_Banen_Totaal[Uitsnede/AdminDomain_rel];
+		attribute<Persoon> Inwoners      (Uitsnede) := Invoer/Inwoners;
+		attribute<Woning>  Woningen      (Uitsnede) := Invoer/Woningen;
+		attribute<Job>     Banen         (Uitsnede) := Invoer/Banen;
 		attribute<Woning>  WoningenErbij (Uitsnede) := = IsBasisjaar ? 'const(0[Woning], Uitsnede)' : 'Woningen - Basisjaar/Waterbom/Blootstelling/Woningen', Descr = "De woningen die er sinds het basisjaar netto bij zijn gekomen; negatief waar er meer is gesloopt dan gebouwd.";
 		attribute<Job>     BanenErbij    (Uitsnede) := = IsBasisjaar ? 'const(0[Job], Uitsnede)'    : 'Banen - Basisjaar/Waterbom/Blootstelling/Banen', Descr = "De banen die er sinds het basisjaar netto bij zijn gekomen.";
-		attribute</Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding> Landgebruik (Uitsnede) := ThisYear/LandgebruikskaartNL2120/Result_Hoofdklasse_ZonderVerharding[Uitsnede/AdminDomain_rel], Descr = "Het landgebruik van dit jaar op de klassen van de landgebruikskaart zonder verhardingsklassen, voor het ruimtebeslag.";
+		attribute</Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding> Landgebruik (Uitsnede) := Invoer/Landgebruik, Descr = "Het landgebruik van dit jaar op de klassen van de landgebruikskaart zonder verhardingsklassen, voor het ruimtebeslag.";
 
-		container Waarde := Templates/Indicatoren/SchadeBijDiepte_T('Rekengebied', Uitsnede, Koppeling, const(null_f, Uitsnede, Meter), float32(IsRekengebied), StorageStr, StorageStr_BovenDrempel, FALSE)
+		container Waarde := Templates/Indicatoren/SchadeBijDiepte_T('Rekengebied', Uitsnede, Koppeling, 'Invoer/Schade', const(null_f, Uitsnede, Meter), float32(IsRekengebied), StorageStr, StorageStr_BovenDrempel, FALSE)
 		, Descr = "Het sjabloon voor de schade met het hele rekengebied als nat oppervlak en zonder diepte, alleen om Waarde/Blootgesteld te lezen: het maximale schadebedrag van alles wat in het rekengebied staat. De schade zelf is hier leeg, want er is geen diepte.";
 	}
 
@@ -342,6 +369,16 @@ Template Waterbom_T
 		container Parquet := Write_T(StorageStr_Polders + '.parquet'), Descr = "De polderlaag als GeoParquet voor RSopen.";
 	}
 
+	Template Read_T
+	: Descr = "De invoer van dit jaar, teruggelezen uit de tifs van Write. Alleen geinstantieerd met ModelParameters/IndicatorenOntkoppeld op TRUE, zodat er zonder die schakelaar geen lezer is van een bestand dat er niet staat."
+	{
+		attribute<Persoon> Inwoners (Uitsnede) : StorageName = "=replace(StorageStr_Invoer, '@V@', 'Inwoners')", StorageType = "gdal.grid", StorageReadOnly = "True";
+		attribute<Woning>  Woningen (Uitsnede) : StorageName = "=replace(StorageStr_Invoer, '@V@', 'Woningen')", StorageType = "gdal.grid", StorageReadOnly = "True";
+		attribute<Job>     Banen    (Uitsnede) : StorageName = "=replace(StorageStr_Invoer, '@V@', 'Banen')", StorageType = "gdal.grid", StorageReadOnly = "True";
+		attribute</Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding> Landgebruik (Uitsnede) : StorageName = "=replace(StorageStr_Invoer, '@V@', 'Landgebruik')", StorageType = "gdal.grid", StorageReadOnly = "True";
+		container Schade := for_each_ndvat(Blootstelling/Waarde/Jaar/Kaart/name, Uitsnede, Float32, replace(StorageStr_Invoer, '@V@', 'Schade_' + Blootstelling/Waarde/Jaar/Kaart/name), 'gdal.grid');
+	}
+
 	Template Kaarten_T
 	: Descr = "De uitvoer van #957 die niet van het jaar afhangt, omdat een zichtjaar de verdeling van het basisjaar neemt: de diepte per dieptekaart, de reserveringslaag per variant en de testwaarden. Bestaat alleen in het basisjaar, zodat een proces dat het basisjaar en een zichtjaar rekent elk bestand een keer schrijft. De kaarten liggen op de uitsnede, met dezelfde cellen als /Geography/rdc_25m, en dragen hun ligging in de tif zelf (gdalwrite.grid) en in een tfw."
 	{
@@ -428,7 +465,7 @@ Template Waterbom_T
 
 		attribute<Float32> Fractie (Uitsnede) := float32(MakeDefined(Diepte > 0[Meter], FALSE) && IsRekengebied), Descr = "Een voor een natte cel in het rekengebied, anders nul.";
 
-		container Schade := Templates/Indicatoren/SchadeBijDiepte_T(Naam, Uitsnede, Koppeling, Diepte, Fractie, StorageStr, StorageStr_BovenDrempel, FALSE);
+		container Schade := Templates/Indicatoren/SchadeBijDiepte_T(Naam, Uitsnede, Koppeling, 'Invoer/Schade', Diepte, Fractie, StorageStr, StorageStr_BovenDrempel, FALSE);
 
 		attribute<Persoon> GetroffenInwoners (Uitsnede) := MakeDefined(Schade/DiepteCm/Wonen > 0f, FALSE) ? Fractie * Blootstelling/Inwoners : 0[Persoon];
 		attribute<Ha>      NatOppervlak      (Uitsnede) := Fractie * AdminDomain/NrHaPerCell;
