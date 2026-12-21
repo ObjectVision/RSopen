@@ -108,5 +108,41 @@ container Water
 		unit<UInt32>    Dijkring                   := /SourceData/Water/dijkringen/dijkring2020;
 		attribute<Bool> IsInRekengebied (Dijkring) := IsDefined(strpos(';' + /ModelParameters/Waterbom/Dijkringen + ';', ';' + Dijkring/DIJKRINGNR + ';')), Descr = "Hoort de dijkring bij het rekengebied uit ModelParameters/Waterbom/Dijkringen?";
 		attribute<Bool> IsRekengebied (/Geography/rdc_25m) := MakeDefined(IsInRekengebied[Dijkring/per_rdc_25m], FALSE), Descr = "De cellen van 25 m met hun middelpunt in een dijkring van het rekengebied.";
+
+		unit<UInt32>    Vlak                       := /SourceData/Water/Polders/Vlak;
+		attribute<Dijkring> Vlak_Dijkring_rel (Vlak) := point_in_polygon(centroid_or_mid(Vlak/geometry), Dijkring/geometry), Descr = "De dijkring waarin het middelpunt van het vlak uit de polderkaart ligt.";
+		attribute<Bool> IsVlakInRekengebied (Vlak) := IsDefined(Vlak_Dijkring_rel) && IsInRekengebied[Vlak_Dijkring_rel], Descr = "Rekent het vlak mee in de Waterbom? Het rekengebied is de verzameling vlakken met hun middelpunt in een dijkring uit ModelParameters/Waterbom/Dijkringen (#934).";
+
+		unit<UInt32> Polder := select_with_org_rel(IsVlakInRekengebied)
+		, Descr = "De vlakken van de polderkaart in het rekengebied, de eenheid waarop de balans en de verdeling van de Waterbom rekenen (#934, #953). Ook de hoge gronden staan erin; die wateren vrij af op de boezem (VlakType/IsVrijAfwaterend)."
+		{
+			attribute<rdc_meter>   geometry (poly)  := Vlak/geometry[org_rel];
+			attribute<Int32>       idd              := Vlak/idd[org_rel], Descr = "De sleutel van het vlak in de polderkaart, waarmee Deltares een levering per polder kan koppelen (#951).";
+			attribute<VlakType_K>  VlakType_rel     := Vlak/VlakType_rel[org_rel];
+			attribute<Bool>        RekentAlsPolder  := VlakType_K/RekentAlsPolder[VlakType_rel];
+			attribute<Waterschap>  Waterschap_rel   := point_in_polygon(centroid_or_mid(geometry), Waterschap/geometry), IntegrityCheck = "all(IsDefined(this))", Descr = "Het waterschap waarin het middelpunt van het vlak ligt, uit de waterschapsgrenzen; in de Waterbom heeft elk waterschap een boezem (#953).";
+			attribute<String>      Waterschap_label := Waterschap/label[Waterschap_rel];
+			attribute<Bool>        IsDeelgebied     := Waterschap_label == /ModelParameters/Waterbom/Deelgebied, Descr = "Hoort het vlak bij het deelgebied voor de eerste toets (ModelParameters/Waterbom/Deelgebied)?";
+			attribute<ha>          Oppervlak        := Vlak/Oppervlak[org_rel];
+			attribute<ha>          Oppervlak_Raster := sum(CelOppervlak, Polder_rel), Descr = "Het oppervlak van de cellen van 25 m die het vlak op het raster krijgt; hoort dicht bij Oppervlak te liggen.";
+			attribute<meter>       Maaiveld_Polderkaart := Vlak/Maaiveld_Polderkaart[org_rel];
+			attribute<meter>       Maaiveld         := mean(/SourceData/Water/Polders/Maaiveld, Polder_rel), Descr = "Het gemiddelde maaiveld uit het AHN over de cellen van het vlak, in m NAP; hierop bepaalt R1 welke polders het diepst liggen (#954).";
+		}
+
+		unit<UInt8>          VlakType_K          := /Classifications/Waterbom/VlakType;
+		unit<UInt32>         Waterschap          := /SourceData/RegioIndelingen/Waterschap;
+		attribute<Polder>    Polder_rel (/Geography/rdc_25m) := poly2grid(Polder/geometry, /Geography/rdc_25m), Descr = "Het vlak van het rekengebied waarin het middelpunt van de cel van 25 m ligt.";
+		attribute<ha>        CelOppervlak (/Geography/rdc_25m) := const(0.0625[ha], /Geography/rdc_25m), Descr = "Het oppervlak van een cel van 25 m.";
+
+		container Controle
+		: Descr = "Controlegetallen op de afbakening (#934): overlappen de vlakken van de polderkaart, en hoeveel van hun oppervlak komt op het raster terug."
+		{
+			parameter<UInt32> AantalVlakken          := #Polder;
+			parameter<UInt32> AantalVlakkenDeelgebied := sum(uint32(Polder/IsDeelgebied));
+			parameter<ha>     Oppervlak              := sum(Polder/Oppervlak);
+			parameter<ha>     Oppervlak_Unie         := convert(area(geos_union_polygon(Polder/geometry), meter2_f64), ha), Descr = "Het oppervlak van de vereniging van de vlakken; kleiner dan Oppervlak als vlakken elkaar overlappen, en dan bepaalt de leesvolgorde in poly2grid welk vlak een cel krijgt.";
+			parameter<ha>     Oppervlak_Raster       := sum(Polder/Oppervlak_Raster);
+			parameter<UInt32> AantalZonderAHN        := sum(uint32(!IsDefined(Polder/Maaiveld))), Descr = "Het aantal vlakken zonder een cel met AHN-maaiveld.";
+		}
 	}
 }
