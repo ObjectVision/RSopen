@@ -16,7 +16,7 @@
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 Template Waterbom_T
-: Descr = "De effecten van de Waterbom (#956) in dit basisjaar of zichtjaar, binnen het rekengebied uit ModelParameters/Waterbom. Blootstelling zegt wat er staat en hangt niet van de diepte af; Effecten_T zegt wat een dieptekaart van de Waterbom daarvan raakt: getroffen inwoners, blootgestelde waarde, schade en nat oppervlak. De waterbalans en de verdeling over de polders veranderen niet met het jaar (#956), dus dezelfde dieptekaart komt op de stand van het basisjaar en op die van een zichtjaar."
+: Descr = "De effecten van de Waterbom (#956) in dit basisjaar of zichtjaar, binnen het rekengebied uit ModelParameters/Waterbom. Blootstelling zegt wat er staat en hangt niet van de diepte af; Effecten_T zegt wat een dieptekaart van de Waterbom daarvan raakt: getroffen inwoners, blootgestelde waarde, schade en nat oppervlak. PerKaart, KaartPolder en Ruimtebeslag zetten de effecten van alle dieptekaarten van de verdeling naast elkaar. De waterbalans en de verdeling over de polders veranderen niet met het jaar (#956), dus dezelfde dieptekaart komt op de stand van het basisjaar en op die van een zichtjaar."
 {
 	//
 	parameter<String> Zichtjaar_name;
@@ -36,6 +36,7 @@ Template Waterbom_T
 		attribute<Job>     Banen         (AdminDomain) := ThisYear/Stand/Aantal_Banen_Totaal;
 		attribute<Woning>  WoningenErbij (AdminDomain) := = IsBasisjaar ? 'const(0[Woning], AdminDomain)' : 'Woningen - Basisjaar/Waterbom/Blootstelling/Woningen', Descr = "De woningen die er sinds het basisjaar netto bij zijn gekomen; negatief waar er meer is gesloopt dan gebouwd.";
 		attribute<Job>     BanenErbij    (AdminDomain) := = IsBasisjaar ? 'const(0[Job], AdminDomain)'    : 'Banen - Basisjaar/Waterbom/Blootstelling/Banen', Descr = "De banen die er sinds het basisjaar netto bij zijn gekomen.";
+		attribute</Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding> Landgebruik (AdminDomain) := ThisYear/LandgebruikskaartNL2120/Result_Hoofdklasse_ZonderVerharding, Descr = "Het landgebruik van dit jaar op de klassen van de landgebruikskaart zonder verhardingsklassen, voor het ruimtebeslag.";
 
 		container Waarde := Templates/Indicatoren/SchadeBijDiepte_T('Rekengebied', const(null_f, AdminDomain, Meter), float32(IsRekengebied), StorageStr, StorageStr_BovenDrempel)
 		, Descr = "Het sjabloon voor de schade met het hele rekengebied als nat oppervlak en zonder diepte, alleen om Waarde/Blootgesteld te lezen: het maximale schadebedrag van alles wat in het rekengebied staat. De schade zelf is hier leeg, want er is geen diepte.";
@@ -69,6 +70,72 @@ Template Waterbom_T
 	container Verdeling := for_each_ne(/ModelParameters/Waterbom/Systeem/BoezemSet/name, '/Templates/Waterbom/Verdeling_T(' + string(ID(/ModelParameters/Waterbom/Systeem/BoezemSet)) + 'b, PerPolder/InwonersVol, PerPolder/SchadeVol)')
 	, Descr = "De gewenste verdeling volgens de vijf verdeelregels, per set van de boezem (#954).";
 
+	parameter<String> VerdelingPad := IsBasisjaar ? 'Verdeling/' : 'Basisjaar/Waterbom/Verdeling/', Descr = "Waar de dieptekaarten van de verdeling staan: een zichtjaar neemt die van het basisjaar, zodat beide jaren hetzelfde water krijgen (#956).";
+
+	container BlootstellingPerPolder
+	: Descr = "De blootstelling van dit jaar opgeteld per polder, voor de nieuwbouw in bergingsgebied (#956)."
+	{
+		attribute<Persoon> Inwoners      (/BaseData/Water/Waterbom/Polder) := sum(Blootstelling/Inwoners,      /BaseData/Water/Waterbom/Polder_rel);
+		attribute<Woning>  Woningen      (/BaseData/Water/Waterbom/Polder) := sum(Blootstelling/Woningen,      /BaseData/Water/Waterbom/Polder_rel);
+		attribute<Job>     Banen         (/BaseData/Water/Waterbom/Polder) := sum(Blootstelling/Banen,         /BaseData/Water/Waterbom/Polder_rel);
+		attribute<Woning>  WoningenErbij (/BaseData/Water/Waterbom/Polder) := sum(Blootstelling/WoningenErbij, /BaseData/Water/Waterbom/Polder_rel);
+		attribute<Job>     BanenErbij    (/BaseData/Water/Waterbom/Polder) := sum(Blootstelling/BanenErbij,    /BaseData/Water/Waterbom/Polder_rel);
+	}
+
+	container Berging
+	: Descr = "Welke polders een verdeelregel als berging gebruikt: de polders die in de gewenste verdeling water ontvangen (#956). Daar telt de nieuwbouw in bergingsgebied; R0 bergt nergens extra water."
+	{
+		unit<UInt32>  SetRegelPolder := range(uint32, 0, #/ModelParameters/Waterbom/Systeem/BoezemSet * #/Classifications/Waterbom/Verdeelregel * #/BaseData/Water/Waterbom/Polder), Descr = "Per set, verdeelregel en polder, in die volgorde, zoals de tabellen van de verdeling per set achter elkaar.";
+		attribute<m3> Ontvangen (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Tabel/Ontvangen') + ')';
+	}
+
+	container Effecten := for_each_ne(/BaseData/Water/Waterbom/Kaart/name, 'Effecten_T(' + quote(/BaseData/Water/Waterbom/Kaart/name) + ', ' + VerdelingPad + /BaseData/Water/Waterbom/Kaart/Diepte_pad + ')')
+	, Descr = "De effecten op elke dieptekaart van de verdeling (#956): per set van de boezem, verdeelregel en kaartsoort, op de stand van dit jaar.";
+
+	container PerKaart
+	: Descr = "De effecten per dieptekaart, de vergelijking tussen de verdeelregels (#956). De nieuwbouw in bergingsgebied telt de woningen en banen die sinds het basisjaar zijn bijgekomen in de polders die de regel als berging gebruikt; in het basisjaar is hij nul. Het verschil tussen een zichtjaar en het basisjaar staat hier niet, omdat de kaarten van beide jaren samen niet in het geheugen van een proces passen."
+	{
+		attribute<Persoon> Inwoners             (/BaseData/Water/Waterbom/Kaart) := ='union_data(/BaseData/Water/Waterbom/Kaart, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/Totaal/Inwoners') + ')';
+		attribute<Ha>      Oppervlak            (/BaseData/Water/Waterbom/Kaart) := ='union_data(/BaseData/Water/Waterbom/Kaart, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/Totaal/Oppervlak') + ')';
+		attribute<Eur>     Waarde               (/BaseData/Water/Waterbom/Kaart) := ='union_data(/BaseData/Water/Waterbom/Kaart, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/Totaal/Waarde') + ')';
+		attribute<Eur>     Schade_Wonen         (/BaseData/Water/Waterbom/Kaart) := ='union_data(/BaseData/Water/Waterbom/Kaart, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/Totaal/Schade_Wonen') + ')';
+		attribute<Eur>     Schade_Bedrijven     (/BaseData/Water/Waterbom/Kaart) := ='union_data(/BaseData/Water/Waterbom/Kaart, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/Totaal/Schade_Bedrijven') + ')';
+		attribute<Eur>     Schade_Overig        (/BaseData/Water/Waterbom/Kaart) := ='union_data(/BaseData/Water/Waterbom/Kaart, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/Totaal/Schade_Overig') + ')';
+		attribute<Eur>     Schade_Totaal        (/BaseData/Water/Waterbom/Kaart) := Schade_Wonen + Schade_Bedrijven + Schade_Overig;
+		attribute<Woning>  WoningenBovenDrempel (/BaseData/Water/Waterbom/Kaart) := ='union_data(/BaseData/Water/Waterbom/Kaart, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/Totaal/WoningenBovenDrempel') + ')';
+		attribute<UInt32>  PoldersInBerging     (/BaseData/Water/Waterbom/Kaart) := sum(uint32(KaartPolder/IsBerging), KaartPolder/Kaart_rel);
+		attribute<Woning>  WoningenErbijInBerging (/BaseData/Water/Waterbom/Kaart) := sum(KaartPolder/WoningenErbij, KaartPolder/Kaart_rel);
+		attribute<Job>     BanenErbijInBerging  (/BaseData/Water/Waterbom/Kaart) := sum(KaartPolder/BanenErbij, KaartPolder/Kaart_rel);
+	}
+
+	unit<UInt32> KaartPolder := combine(/BaseData/Water/Waterbom/Kaart, /BaseData/Water/Waterbom/Polder)
+	, Descr = "De effecten per dieptekaart en polder (#956), en of de polder bij die kaart als berging dient."
+	{
+		attribute</BaseData/Water/Waterbom/Kaart>  Kaart_rel  := first_rel;
+		attribute</BaseData/Water/Waterbom/Polder> Polder_rel := second_rel;
+
+		attribute<Persoon> Inwoners             := ='union_data(KaartPolder, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/PerPolderTotaal/Inwoners') + ')';
+		attribute<Ha>      Oppervlak            := ='union_data(KaartPolder, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/PerPolderTotaal/Oppervlak') + ')';
+		attribute<Eur>     Waarde               := ='union_data(KaartPolder, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/PerPolderTotaal/Waarde') + ')';
+		attribute<Eur>     Schade_Totaal        := ='union_data(KaartPolder, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/PerPolderTotaal/Schade_Totaal') + ')';
+		attribute<Woning>  WoningenBovenDrempel := ='union_data(KaartPolder, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/PerPolderTotaal/WoningenBovenDrempel') + ')';
+
+		attribute<Bool>    IsBerging     := Berging/Ontvangen[value((uint32(/BaseData/Water/Waterbom/Kaart/Set_rel[Kaart_rel]) * #/Classifications/Waterbom/Verdeelregel + uint32(/BaseData/Water/Waterbom/Kaart/Verdeelregel_rel[Kaart_rel])) * #/BaseData/Water/Waterbom/Polder + uint32(Polder_rel), Berging/SetRegelPolder)] > 0[m3], Descr = "Ontvangt de polder in de gewenste verdeling van deze regel water?";
+		attribute<Woning>  WoningenErbij := IsBerging ? BlootstellingPerPolder/WoningenErbij[Polder_rel] : 0[Woning];
+		attribute<Job>     BanenErbij    := IsBerging ? BlootstellingPerPolder/BanenErbij[Polder_rel]    : 0[Job];
+	}
+
+	container Ruimtebeslag
+	: Descr = "Het natte oppervlak per dieptekaart naar het landgebruik van dit jaar (#956)."
+	{
+		unit<UInt32> KaartLandgebruik := combine(/BaseData/Water/Waterbom/Kaart, /Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding)
+		{
+			attribute<String> Kaart_name       := /BaseData/Water/Waterbom/Kaart/name[first_rel];
+			attribute<String> Landgebruik_name := /Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding/name[second_rel];
+			attribute<Ha>     Oppervlak        := ='union_data(KaartLandgebruik, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/Ruimtebeslag') + ')';
+		}
+	}
+
 	Template Effecten_T
 	: Descr = "De effecten van een dieptekaart van de Waterbom op de stand van dit jaar (#956). De diepte is de waterstand van de polder min het maaiveld van de cel (#952), dus een cel van 25 m is helemaal nat of droog. Getroffen inwoners zijn de inwoners van de cellen waar het water boven het vloerpeil komt, op dezelfde vloer als de schade en de telling boven de drempel: ModelParameters/Piekbuiberging/VloerpeilBovenMaaiveld boven het maaiveld, na aftrek van de bouwwijze. De blootgestelde waarde is het maximale schadebedrag in de natte cellen, ongeacht de diepte; de schade is het bedrag bij de diepte van de cel, apart voor wonen, bedrijven en overig."
 	{
@@ -96,5 +163,17 @@ Template Waterbom_T
 			parameter<Eur>     Schade_Totaal       := Schade/PerNL/Totaal;
 			parameter<Woning>  WoningenBovenDrempel := Schade/BovenDrempel/PerNL/Woningen;
 		}
+
+		container PerPolderTotaal
+		: Descr = "De effecten opgeteld per polder. Alleen de cellen van een polder krijgen een diepte, dus de som over de polders is het totaal."
+		{
+			attribute<Persoon> Inwoners             (/BaseData/Water/Waterbom/Polder) := sum(GetroffenInwoners,                  /BaseData/Water/Waterbom/Polder_rel);
+			attribute<Ha>      Oppervlak            (/BaseData/Water/Waterbom/Polder) := sum(NatOppervlak,                       /BaseData/Water/Waterbom/Polder_rel);
+			attribute<Eur>     Waarde               (/BaseData/Water/Waterbom/Polder) := sum(Schade/Blootgesteld/Totaal,         /BaseData/Water/Waterbom/Polder_rel);
+			attribute<Eur>     Schade_Totaal        (/BaseData/Water/Waterbom/Polder) := sum(Schade/Totaal,                      /BaseData/Water/Waterbom/Polder_rel);
+			attribute<Woning>  WoningenBovenDrempel (/BaseData/Water/Waterbom/Polder) := sum(Schade/BovenDrempel/Bron/Woningen,  /BaseData/Water/Waterbom/Polder_rel);
+		}
+
+		attribute<Ha> Ruimtebeslag (/Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding) := sum(NatOppervlak, Blootstelling/Landgebruik), Descr = "Het natte oppervlak naar het landgebruik van dit jaar.";
 	}
 }
