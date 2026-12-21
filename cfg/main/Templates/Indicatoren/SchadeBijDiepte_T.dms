@@ -13,15 +13,19 @@
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 Template SchadeBijDiepte_T
-: Descr = "De directe schade bij een waterdiepte op het natte deel van de cel en de natte fractie, per cel en opgeteld, en hoeveel woningen en bedrijfsvloer daarbij water binnen krijgen. Alleen het natte deel van een cel krijgt schade, bij de diepte die daar staat. Bedragen, functies en blootstelling zijn die van de SSM-tabel voor het regionale watersysteem, die geen bedrijfsuitval rekent; bedrijven tellen alleen het vloeroppervlak op de begane grond (#875). Het sjabloon leest de stand, de bouwwijze en de blootstelling uit de container Overstromingsschade van het basisjaar of zichtjaar waarin het staat, zodat de piekbuischade (#875) en de Waterbom (#956) dezelfde regel delen met elk een eigen bestandsnaam. Werkt op de levende kaarten of, met ModelParameters/TabellenUitExport aan, op de teruggelezen tifs (#824)."
+: Descr = "De directe schade bij een waterdiepte op het natte deel van de cel en de natte fractie, per cel en opgeteld, en hoeveel woningen en bedrijfsvloer daarbij water binnen krijgen. Alleen het natte deel van een cel krijgt schade, bij de diepte die daar staat. Bedragen, functies en blootstelling zijn die van de SSM-tabel voor het regionale watersysteem, die geen bedrijfsuitval rekent; bedrijven tellen alleen het vloeroppervlak op de begane grond (#875). Het sjabloon leest de stand, de bouwwijze en de blootstelling uit de container Overstromingsschade van het basisjaar of zichtjaar waarin het staat, zodat de piekbuischade (#875) en de Waterbom (#956) dezelfde regel delen met elk een eigen bestandsnaam. Werkt op de levende kaarten of, met UitExport aan, op de teruggelezen tifs (#824). De piekbuischade geeft ModelParameters/TabellenUitExport mee; de Waterbom rekent altijd levend, want geen export schrijft haar schadekaarten (#957). Domein is het raster waarop het rekent: AdminDomain voor de piekbuischade, de uitsnede om het rekengebied voor de Waterbom (#957). Koppeling is de opzoeking van AdminDomain naar Domein, leeg als Domein AdminDomain zelf is. JaarPad is leeg als het sjabloon het jaar levend leest, en anders het pad van een container met de kaarten van Jaar/Levend op Domein, zoals de Waterbom ze een keer per jaar wegschrijft (#957)."
 , Source = "Bedragen en functies: Slager, K. (2016), Technische documentatie SSM2015, Deltares 1230095-004-HYE-0009, tabel RegionaalBinnendijks in SSM2017_Overstromingsschades/Parameters.dms. De keuze voor SSM en tegen de WaterSchadeSchatter is van Deltares (#875)."
 {
 	//
 	parameter<String>  Naam;
-	attribute<Meter>   Diepte  (AdminDomain);
-	attribute<Float32> Fractie (AdminDomain);
+	unit<IPoint>       Domein;
+	parameter<String>  Koppeling;
+	parameter<String>  JaarPad;
+	attribute<Meter>   Diepte  (Domein);
+	attribute<Float32> Fractie (Domein);
 	parameter<String>  StorageStr;
 	parameter<String>  StorageStr_BovenDrempel;
+	parameter<Bool>    UitExport;
 	//
 
 	unit<UInt8> SSM := Overstromingsschade/Parameters/RegionaalBinnendijks
@@ -44,11 +48,13 @@ Template SchadeBijDiepte_T
 			: SSM/Categorie == 'Bedrijven'                                               ? Groep/V/Bedrijven
 			:                                                                              Groep/V/Overig;
 		attribute<String> FunctieGroep := 'F' + string(SSM/Function) + '_' + Groep/name[Groep_rel];
-		attribute<String> Blootstelling :=
-			Groep_rel == Groep/V/Bedrijven
+		attribute<String> Levend :=
+			(Groep_rel == Groep/V/Bedrijven
 				? 'Overstromingsschade/' + replace(SSM/Path, '/Bedrijven/', '/BedrijvenBeganeGrond/')
-				: 'Overstromingsschade/Resultaat/Regionaalwatersysteem_Binnendijks/' + SSM/name + '/η_i'
-		, Descr = "Hoeveel eenheden van de categorie in de cel staan. Bedrijven tellen alleen het vloeroppervlak op de begane grond (Grondgebruik/<jaar>/BedrijvenBeganeGrond, #875), want bij wateroverlast uit het regionale systeem wordt alleen die nat; de SSM telt bij een overstroming alle verdiepingen. De andere categorieen lezen de blootstelling van de overstromingsschade.";
+				: 'Overstromingsschade/Resultaat/Regionaalwatersysteem_Binnendijks/' + SSM/name + '/η_i')
+			+ Koppeling
+		, Descr = "Waar staat hoeveel eenheden van de categorie in de cel staan. Bedrijven tellen alleen het vloeroppervlak op de begane grond (Grondgebruik/<jaar>/BedrijvenBeganeGrond, #875), want bij wateroverlast uit het regionale systeem wordt alleen die nat; de SSM telt bij een overstroming alle verdiepingen. De andere categorieen lezen de blootstelling van de overstromingsschade. Koppeling legt hem op Domein.";
+		attribute<String> Blootstelling := 'Jaar/Kaarten/' + SSM/name + '[' + SSM/Unit + ']', Descr = "De blootstelling van de categorie op Domein in de eenheid van de categorie, levend of teruggelezen (Jaar).";
 	}
 
 	unit<UInt8> FunctieGroep := unique(CategorieInfo/FunctieGroep)
@@ -60,12 +66,47 @@ Template SchadeBijDiepte_T
 		attribute<String>        GroepN  := Groep/name[CategorieInfo/Groep_rel[Rij_rel]];
 	}
 
-	attribute<Woning> WoningenBeganeGrond (AdminDomain) := (Overstromingsschade/Grondgebruik/Zichtjaar/Woningen/eengezinsWoningen/Aantal_Woningen + Overstromingsschade/Grondgebruik/Zichtjaar/Woningen/meergezins_bg/Aantal_Woningen) / 1[verblijfsobject] * 1[Woning]
-	, Descr = "De woningen met hun vloer op de begane grond: de eengezinswoningen en de meergezinswoningen op de begane grond, zoals de overstromingsschade ze telt. Een woning op een verdieping krijgt bij wateroverlast geen water binnen en telt daarom niet mee in BovenDrempel.";
-	attribute<meter2> BedrijfsvloerBeganeGrond (AdminDomain) := ='add(' + Groep/Blootstellingen[Groep/V/Bedrijven] + ')'
+	container Jaar
+	: Descr = "De stand, de bouwwijze en de blootstelling van het jaar per cel van Domein; het sjabloon leest het jaar alleen hier. Levend leest ze via Koppeling uit de container Overstromingsschade van het jaar. Met een JaarPad leest Kaarten ze uit die container, als Float32 onder de namen van Levend; zo rekent een aanroeper die het sjabloon vaak instantieert de landelijke keten van het jaar een keer (#957)."
+	{
+		unit<UInt8> KaartBouwwijze : nrofrows = 8
+		, Descr = "De kaarten van de bouwwijze naast de blootstelling per categorie, onder dezelfde naam als onder Overstromingsschade/Grondgebruik/Zichtjaar."
+		{
+			attribute<String> name : ['SchadevrijeDiepte_Nieuwbouw', 'SchadevrijeDiepte_Werken', 'Verschuiving_Nieuwbouw', 'Verschuiving_Werken', 'RestschadeTotDiepte_Nieuwbouw', 'RestschadeTotDiepte_Werken', 'Restschadefactor_Nieuwbouw', 'Restschadefactor_Werken'];
+		}
+
+		unit<UInt32> Kaart := union_unit(SSM, KaartBouwwijze)
+		, Descr = "Alle kaarten van het jaar: de blootstelling per SSM-categorie en de bouwwijze."
+		{
+			attribute<String> name   := union_data(., SSM/name, KaartBouwwijze/name);
+			attribute<String> Levend := union_data(., CategorieInfo/Levend, 'Overstromingsschade/Grondgebruik/Zichtjaar/' + KaartBouwwijze/name + Koppeling);
+			attribute<String> Lezen  := JaarPad == '' ? 'Levend/' + name : JaarPad + '/' + name;
+		}
+
+		container Levend  := for_each_nedv(Kaart/name, 'Float32(' + Kaart/Levend + ')', Domein, Float32), Descr = "De kaarten levend uit Overstromingsschade, als Float32 zodat een aanroeper ze met een schrijver voor alle kaarten kan wegschrijven.";
+		container Kaarten := for_each_nedv(Kaart/name, Kaart/Lezen, Domein, Float32), Descr = "De kaarten als Float32, uit Levend of uit JaarPad. De rest van het sjabloon leest het jaar hier en zet elke kaart terug in zijn eigen eenheid.";
+	}
+
+	attribute<Woning> WoningenBeganeGrond (Domein) := (Jaar/Kaarten/Woningen_Inboedel_eengezinsWoningen[verblijfsobject] + Jaar/Kaarten/Woningen_Inboedel_meergezins_bg[verblijfsobject]) / 1[verblijfsobject] * 1[Woning]
+	, Descr = "De woningen met hun vloer op de begane grond: de eengezinswoningen en de meergezinswoningen op de begane grond, zoals de overstromingsschade ze in verblijfsobjecten telt als blootstelling van hun inboedel. Een woning op een verdieping krijgt bij wateroverlast geen water binnen en telt daarom niet mee in BovenDrempel.";
+	attribute<meter2> BedrijfsvloerBeganeGrond (Domein) := ='add(' + Groep/Blootstellingen[Groep/V/Bedrijven] + ')'
 	, Descr = "Het bedrijfsvloeroppervlak op de begane grond, dezelfde blootstelling als de schade aan bedrijven. Het model kent in een zichtjaar geen bedrijfspanden per cel, dus de telling boven de drempel staat voor bedrijven in m2 en niet in panden.";
 
 	unit<UInt32> Regio := =/ModelParameters/Advanced/IndicatorRegio_path;
+	attribute<Regio> Regio_rel (Domein) := ='Regio/Per_AdminDomain_Fijn' + Koppeling;
+
+	container Bouwwijze
+	: Descr = "De bouwwijze van het jaar uit de container Overstromingsschade, op Domein (Jaar). Jaar/Kaarten staat in Float32; de eenheid achter elke kaart zet hem terug in zijn eigen eenheid."
+	{
+		attribute<Meter>   SchadevrijeDiepte_Nieuwbouw   (Domein) := Jaar/Kaarten/SchadevrijeDiepte_Nieuwbouw[Meter];
+		attribute<Meter>   SchadevrijeDiepte_Werken      (Domein) := Jaar/Kaarten/SchadevrijeDiepte_Werken[Meter];
+		attribute<Meter>   Verschuiving_Nieuwbouw        (Domein) := Jaar/Kaarten/Verschuiving_Nieuwbouw[Meter];
+		attribute<Meter>   Verschuiving_Werken           (Domein) := Jaar/Kaarten/Verschuiving_Werken[Meter];
+		attribute<Meter>   RestschadeTotDiepte_Nieuwbouw (Domein) := Jaar/Kaarten/RestschadeTotDiepte_Nieuwbouw[Meter];
+		attribute<Meter>   RestschadeTotDiepte_Werken    (Domein) := Jaar/Kaarten/RestschadeTotDiepte_Werken[Meter];
+		attribute<Float32> Restschadefactor_Nieuwbouw    (Domein) := Jaar/Kaarten/Restschadefactor_Nieuwbouw[Float32];
+		attribute<Float32> Restschadefactor_Werken       (Domein) := Jaar/Kaarten/Restschadefactor_Werken[Float32];
+	}
 
 	Template Factor_T
 	: Descr = "De schadefactor van een functie op een diepte in cm, lineair tussen de hele centimeters van de SSM-tabel. Afronden op hele cm zoals de overstromingsschade doet (#607) past hier niet: bij lage diepten en een dekking van enkele procenten blijft een deel van de cellen op dezelfde hele cm staan en valt de vermeden schade te laag uit."
@@ -77,13 +118,13 @@ Template SchadeBijDiepte_T
 
 		unit<UInt32> Tabel := ='Overstromingsschade/Schadefuncties/Read_DamageFunctions/Function_'+Functie+'/Read';
 
-		attribute<Float32> Cm    (AdminDomain) := ='min_elem_alldefined(DiepteCm/'+GroepN+', Tabel/MaxWaterdiepte[Float32])', Descr = "De diepte in cm, begrensd op de grootste diepte in de tabel; waar geen diepte is blijft hij leeg en is er geen schade.";
-		attribute<NrCm>    Onder (AdminDomain) := Int32(Cm)[NrCm], Descr = "De hele centimeter onder de diepte; de cast naar Int32 kapt af.";
-		attribute<NrCm>    Boven (AdminDomain) := min_elem(Onder + 1[NrCm], Tabel/MaxWaterdiepte);
+		attribute<Float32> Cm    (Domein) := ='min_elem_alldefined(DiepteCm/'+GroepN+', Tabel/MaxWaterdiepte[Float32])', Descr = "De diepte in cm, begrensd op de grootste diepte in de tabel; waar geen diepte is blijft hij leeg en is er geen schade.";
+		attribute<NrCm>    Onder (Domein) := Int32(Cm)[NrCm], Descr = "De hele centimeter onder de diepte; de cast naar Int32 kapt af.";
+		attribute<NrCm>    Boven (Domein) := min_elem(Onder + 1[NrCm], Tabel/MaxWaterdiepte);
 
-		attribute<Float32> FactorOnder (AdminDomain) := rjoin(Onder, Tabel/Waterdiepte, Tabel/SchadeFactor);
-		attribute<Float32> FactorBoven (AdminDomain) := rjoin(Boven, Tabel/Waterdiepte, Tabel/SchadeFactor);
-		attribute<Float32> Resultaat   (AdminDomain) := FactorOnder + (Cm - Onder[Float32]) * (FactorBoven - FactorOnder);
+		attribute<Float32> FactorOnder (Domein) := rjoin(Onder, Tabel/Waterdiepte, Tabel/SchadeFactor);
+		attribute<Float32> FactorBoven (Domein) := rjoin(Boven, Tabel/Waterdiepte, Tabel/SchadeFactor);
+		attribute<Float32> Resultaat   (Domein) := FactorOnder + (Cm - Onder[Float32]) * (FactorBoven - FactorOnder);
 	}
 
 	container DiepteCm
@@ -91,17 +132,17 @@ Template SchadeBijDiepte_T
 	{
 		parameter<Meter> Vloerpeil := /ModelParameters/Piekbuiberging/VloerpeilBovenMaaiveld;
 
-		attribute<Float32> Overig    (AdminDomain) := Diepte[Float32] * 100f;
-		attribute<Float32> Wonen     (AdminDomain) := (IsDefined(Diepte) ? (Diepte <= Overstromingsschade/Grondgebruik/Zichtjaar/SchadevrijeDiepte_Nieuwbouw ? 0[Meter] : max_elem(Diepte - Overstromingsschade/Grondgebruik/Zichtjaar/Verschuiving_Nieuwbouw - Vloerpeil, 0[Meter])) : Diepte)[Float32] * 100f;
-		attribute<Float32> Bedrijven (AdminDomain) := (IsDefined(Diepte) ? (Diepte <= Overstromingsschade/Grondgebruik/Zichtjaar/SchadevrijeDiepte_Werken    ? 0[Meter] : max_elem(Diepte - Overstromingsschade/Grondgebruik/Zichtjaar/Verschuiving_Werken    - Vloerpeil, 0[Meter])) : Diepte)[Float32] * 100f;
+		attribute<Float32> Overig    (Domein) := Diepte[Float32] * 100f;
+		attribute<Float32> Wonen     (Domein) := (IsDefined(Diepte) ? (Diepte <= Bouwwijze/SchadevrijeDiepte_Nieuwbouw ? 0[Meter] : max_elem(Diepte - Bouwwijze/Verschuiving_Nieuwbouw - Vloerpeil, 0[Meter])) : Diepte)[Float32] * 100f;
+		attribute<Float32> Bedrijven (Domein) := (IsDefined(Diepte) ? (Diepte <= Bouwwijze/SchadevrijeDiepte_Werken    ? 0[Meter] : max_elem(Diepte - Bouwwijze/Verschuiving_Werken    - Vloerpeil, 0[Meter])) : Diepte)[Float32] * 100f;
 	}
 
 	container Restschade
 	: Descr = "Welk deel van de gewone schade per groep overblijft, bij wet proof bouwen tot de grensdiepte van die bouwwijze (#854), op dezelfde manier als de overstromingsschade; een waar geen restschadefactor geldt."
 	{
-		attribute<Float32> Wonen     (AdminDomain) := MakeDefined(Diepte <= Overstromingsschade/Grondgebruik/Zichtjaar/RestschadeTotDiepte_Nieuwbouw ? Overstromingsschade/Grondgebruik/Zichtjaar/Restschadefactor_Nieuwbouw : 1f, 1f);
-		attribute<Float32> Bedrijven (AdminDomain) := MakeDefined(Diepte <= Overstromingsschade/Grondgebruik/Zichtjaar/RestschadeTotDiepte_Werken    ? Overstromingsschade/Grondgebruik/Zichtjaar/Restschadefactor_Werken    : 1f, 1f);
-		attribute<Float32> Overig    (AdminDomain) := const(1f, AdminDomain);
+		attribute<Float32> Wonen     (Domein) := MakeDefined(Diepte <= Bouwwijze/RestschadeTotDiepte_Nieuwbouw ? Bouwwijze/Restschadefactor_Nieuwbouw : 1f, 1f);
+		attribute<Float32> Bedrijven (Domein) := MakeDefined(Diepte <= Bouwwijze/RestschadeTotDiepte_Werken    ? Bouwwijze/Restschadefactor_Werken    : 1f, 1f);
+		attribute<Float32> Overig    (Domein) := const(1f, Domein);
 	}
 
 	container Factor := for_each_ne(FunctieGroep/name, 'Factor_T(' + quote(FunctieGroep/Functie) + ', ' + quote(FunctieGroep/GroepN) + ')');
@@ -110,34 +151,42 @@ Template SchadeBijDiepte_T
 		for_each_nedv(
 			  SSM/name
 			, 'Factor/' + CategorieInfo/FunctieGroep + '/Resultaat * Restschade/' + Groep/name[CategorieInfo/Groep_rel] + ' * Fractie * ' + CategorieInfo/Blootstelling + ' * Overstromingsschade/Resultaat/Regionaalwatersysteem_Binnendijks/' + SSM/name + '/s_i'
-			, AdminDomain
+			, Domein
 			, Eur
 		);
 
-	container Write
-	: Descr = "De schade per groep als kaart per cel."
+	container Calc
+	: Descr = "De schade per groep per cel."
 	{
-		attribute<Eur> Wonen     (AdminDomain) := ='add(' + Groep/Termen[Groep/V/Wonen]     + ')', StorageName = "=replace(StorageStr, '@V@', Naam+'_Wonen')",     StorageType = "gdalwrite.grid";
-		attribute<Eur> Bedrijven (AdminDomain) := ='add(' + Groep/Termen[Groep/V/Bedrijven] + ')', StorageName = "=replace(StorageStr, '@V@', Naam+'_Bedrijven')", StorageType = "gdalwrite.grid";
-		attribute<Eur> Overig    (AdminDomain) := ='add(' + Groep/Termen[Groep/V/Overig]    + ')', StorageName = "=replace(StorageStr, '@V@', Naam+'_Overig')",    StorageType = "gdalwrite.grid";
+		attribute<Eur> Wonen     (Domein) := ='add(' + Groep/Termen[Groep/V/Wonen]     + ')';
+		attribute<Eur> Bedrijven (Domein) := ='add(' + Groep/Termen[Groep/V/Bedrijven] + ')';
+		attribute<Eur> Overig    (Domein) := ='add(' + Groep/Termen[Groep/V/Overig]    + ')';
+	}
+
+	container Write
+	: Descr = "De schade per groep als kaart per cel. Alleen geschreven als de export erom vraagt; de sommen lezen Calc of Read."
+	{
+		attribute<Eur> Wonen     (Domein) := Calc/Wonen,     StorageName = "=replace(StorageStr, '@V@', Naam+'_Wonen')",     StorageType = "gdalwrite.grid";
+		attribute<Eur> Bedrijven (Domein) := Calc/Bedrijven, StorageName = "=replace(StorageStr, '@V@', Naam+'_Bedrijven')", StorageType = "gdalwrite.grid";
+		attribute<Eur> Overig    (Domein) := Calc/Overig,    StorageName = "=replace(StorageStr, '@V@', Naam+'_Overig')",    StorageType = "gdalwrite.grid";
 	}
 
 	container Read
-	: Descr = "De drie kaarten van deze situatie teruggelezen voor een tabelrun met ModelParameters/TabellenUitExport aan (#824). Dezelfde bestandsnamen als de schrijvers hierboven."
+	: Descr = "De drie kaarten van deze situatie teruggelezen voor een tabelrun met UitExport aan (#824). Dezelfde bestandsnamen als de schrijvers hierboven."
 	{
-		attribute<Eur> Wonen     (AdminDomain) : StorageName = "=replace(StorageStr, '@V@', Naam+'_Wonen')",     StorageType = "gdal.grid", StorageReadOnly = "TRUE";
-		attribute<Eur> Bedrijven (AdminDomain) : StorageName = "=replace(StorageStr, '@V@', Naam+'_Bedrijven')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
-		attribute<Eur> Overig    (AdminDomain) : StorageName = "=replace(StorageStr, '@V@', Naam+'_Overig')",    StorageType = "gdal.grid", StorageReadOnly = "TRUE";
+		attribute<Eur> Wonen     (Domein) : StorageName = "=replace(StorageStr, '@V@', Naam+'_Wonen')",     StorageType = "gdal.grid", StorageReadOnly = "TRUE";
+		attribute<Eur> Bedrijven (Domein) : StorageName = "=replace(StorageStr, '@V@', Naam+'_Bedrijven')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
+		attribute<Eur> Overig    (Domein) : StorageName = "=replace(StorageStr, '@V@', Naam+'_Overig')",    StorageType = "gdal.grid", StorageReadOnly = "TRUE";
 	}
-	container Bron := = /ModelParameters/TabellenUitExport ? 'Read' : 'Write';
+	container Bron := = UitExport ? 'Read' : 'Calc';
 
-	attribute<Eur> Totaal (AdminDomain) := Bron/Wonen + Bron/Bedrijven + Bron/Overig;
+	attribute<Eur> Totaal (Domein) := Bron/Wonen + Bron/Bedrijven + Bron/Overig;
 
 	container PerRegio
 	{
-		attribute<Eur> Wonen     (Regio) := sum(Bron/Wonen,     Regio/Per_AdminDomain_Fijn);
-		attribute<Eur> Bedrijven (Regio) := sum(Bron/Bedrijven, Regio/Per_AdminDomain_Fijn);
-		attribute<Eur> Overig    (Regio) := sum(Bron/Overig,    Regio/Per_AdminDomain_Fijn);
+		attribute<Eur> Wonen     (Regio) := sum(Bron/Wonen,     Regio_rel);
+		attribute<Eur> Bedrijven (Regio) := sum(Bron/Bedrijven, Regio_rel);
+		attribute<Eur> Overig    (Regio) := sum(Bron/Overig,    Regio_rel);
 		attribute<Eur> Totaal    (Regio) := Wonen + Bedrijven + Overig;
 	}
 	container PerNL
@@ -155,14 +204,14 @@ Template SchadeBijDiepte_T
 			for_each_nedv(
 				  SSM/name
 				, 'Fractie * ' + CategorieInfo/Blootstelling + ' * Overstromingsschade/Resultaat/Regionaalwatersysteem_Binnendijks/' + SSM/name + '/s_i'
-				, AdminDomain
+				, Domein
 				, Eur
 			);
 
-		attribute<Eur> Wonen     (AdminDomain) := ='add(' + Groep/Termen[Groep/V/Wonen]     + ')';
-		attribute<Eur> Bedrijven (AdminDomain) := ='add(' + Groep/Termen[Groep/V/Bedrijven] + ')';
-		attribute<Eur> Overig    (AdminDomain) := ='add(' + Groep/Termen[Groep/V/Overig]    + ')';
-		attribute<Eur> Totaal    (AdminDomain) := Wonen + Bedrijven + Overig;
+		attribute<Eur> Wonen     (Domein) := ='add(' + Groep/Termen[Groep/V/Wonen]     + ')';
+		attribute<Eur> Bedrijven (Domein) := ='add(' + Groep/Termen[Groep/V/Bedrijven] + ')';
+		attribute<Eur> Overig    (Domein) := ='add(' + Groep/Termen[Groep/V/Overig]    + ')';
+		attribute<Eur> Totaal    (Domein) := Wonen + Bedrijven + Overig;
 
 		container PerNL
 		{
@@ -176,23 +225,29 @@ Template SchadeBijDiepte_T
 	container BovenDrempel
 	: Descr = "Hoeveel woningen en hoeveel bedrijfsvloer water binnen krijgen (#875). Een cel telt mee als de diepte waarmee de schade rekent (DiepteCm) boven nul komt, dus als het water na aftrek van de bouwwijze boven ModelParameters/Piekbuiberging/VloerpeilBovenMaaiveld uitkomt; zo staan schade en telling op dezelfde vloer. Net als de schade telt alleen het natte deel van de cel. Zonder kaart per pand is dit een verwachting per cel en geen telling per pand: een cel die voor een kwart nat is, telt een kwart van zijn woningen. Woningen zijn alleen de woningen op de begane grond (WoningenBeganeGrond), bedrijven het vloeroppervlak op de begane grond in m2 (BedrijfsvloerBeganeGrond)."
 	{
-		container Write
+		container Calc
 		{
-			attribute<Woning> Woningen  (AdminDomain) := MakeDefined(DiepteCm/Wonen > 0f, FALSE) ? Fractie * WoningenBeganeGrond : 0[Woning], StorageName = "=replace(StorageStr_BovenDrempel, '@V@', Naam+'_Woningen')", StorageType = "gdalwrite.grid";
-			attribute<meter2> Bedrijven (AdminDomain) := MakeDefined(DiepteCm/Bedrijven > 0f, FALSE) ? Fractie * BedrijfsvloerBeganeGrond : 0[meter2], StorageName = "=replace(StorageStr_BovenDrempel, '@V@', Naam+'_Bedrijven')", StorageType = "gdalwrite.grid";
+			attribute<Woning> Woningen  (Domein) := MakeDefined(DiepteCm/Wonen > 0f, FALSE) ? Fractie * WoningenBeganeGrond : 0[Woning];
+			attribute<meter2> Bedrijven (Domein) := MakeDefined(DiepteCm/Bedrijven > 0f, FALSE) ? Fractie * BedrijfsvloerBeganeGrond : 0[meter2];
+		}
+		container Write
+		: Descr = "De twee kaarten, alleen geschreven als de export erom vraagt."
+		{
+			attribute<Woning> Woningen  (Domein) := Calc/Woningen,  StorageName = "=replace(StorageStr_BovenDrempel, '@V@', Naam+'_Woningen')", StorageType = "gdalwrite.grid";
+			attribute<meter2> Bedrijven (Domein) := Calc/Bedrijven, StorageName = "=replace(StorageStr_BovenDrempel, '@V@', Naam+'_Bedrijven')", StorageType = "gdalwrite.grid";
 		}
 		container Read
-		: Descr = "De twee kaarten teruggelezen voor een tabelrun met ModelParameters/TabellenUitExport aan (#824)."
+		: Descr = "De twee kaarten teruggelezen voor een tabelrun met UitExport aan (#824)."
 		{
-			attribute<Woning> Woningen  (AdminDomain) : StorageName = "=replace(StorageStr_BovenDrempel, '@V@', Naam+'_Woningen')",  StorageType = "gdal.grid", StorageReadOnly = "TRUE";
-			attribute<meter2> Bedrijven (AdminDomain) : StorageName = "=replace(StorageStr_BovenDrempel, '@V@', Naam+'_Bedrijven')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
+			attribute<Woning> Woningen  (Domein) : StorageName = "=replace(StorageStr_BovenDrempel, '@V@', Naam+'_Woningen')",  StorageType = "gdal.grid", StorageReadOnly = "TRUE";
+			attribute<meter2> Bedrijven (Domein) : StorageName = "=replace(StorageStr_BovenDrempel, '@V@', Naam+'_Bedrijven')", StorageType = "gdal.grid", StorageReadOnly = "TRUE";
 		}
-		container Bron := = /ModelParameters/TabellenUitExport ? 'Read' : 'Write';
+		container Bron := = UitExport ? 'Read' : 'Calc';
 
 		container PerRegio
 		{
-			attribute<Woning> Woningen  (Regio) := sum(Bron/Woningen,  Regio/Per_AdminDomain_Fijn);
-			attribute<meter2> Bedrijven (Regio) := sum(Bron/Bedrijven, Regio/Per_AdminDomain_Fijn);
+			attribute<Woning> Woningen  (Regio) := sum(Bron/Woningen,  Regio_rel);
+			attribute<meter2> Bedrijven (Regio) := sum(Bron/Bedrijven, Regio_rel);
 		}
 		container PerNL
 		{
