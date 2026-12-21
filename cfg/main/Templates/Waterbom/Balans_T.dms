@@ -1,0 +1,77 @@
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// Dit is RSOpen, de open source versie van het model RuimteScanner. Het scipt wordt uitgegeven onder GNU-GPL licentie.
+//
+// RSOpen is ontwikkeld door PBL Planbureau voor de Leefomgeving, i.s.m Object Vision, VU Vrije Universiteit Amsterdam en Deltares
+// Opdrachtgever/ontwikkelaar PBL: Bas van Bemmel (Bas.vanBemmel@pbl.nl)
+// Contactpersoon/ontwikkelaar Object Vision: Jip Claassens (jclaassens@objectvision.nl)
+// Contactpersoon/ontwikkelaar Deltares: Bart Rijken (bart.rijken@deltares.nl)
+//
+// De waterbalans van de bui per polder en per boezem en de referentie R0 voor een set van de boezem (#953).
+//
+// Onderdeel: Waterbom
+// Herkomst: geen eigen bronbestanden; de polders en hun cellen komen uit BaseData/Water/Waterbom, de randvoorwaarden
+//   uit ModelParameters/Waterbom
+//
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+Template Balans_T
+: Descr = "De statische balans over het tijdvenster voor een set van de boezem (#953). Per polder valt de bui; het gemaal pompt hooguit zijn capaciteit in het tijdvenster naar de boezem van het waterschap, en een vlak dat vrij afwatert levert alles aan de boezem. De boezem kan het aandeel AandeelAanvoer van de aanvoer afvoeren of bergen; wat de vrij afwaterende vlakken leveren gaat voor, en in de ruimte die overblijft pompen de gemalen naar rato minder (de maalstop). Wat een polder niet kwijt kan, blijft staan en geeft via Inundatie_T de waterstand en de diepte van R0, waarin elke polder zijn eigen water houdt."
+{
+	//
+	parameter<UInt8> Set_nr;
+	//
+
+	container Basis      := /BaseData/Water/Waterbom;
+	container Parameters := /ModelParameters/Waterbom;
+	unit<UInt32> Polder     := Basis/Polder;
+	unit<UInt32> Waterschap := Basis/Waterschap;
+	unit<UInt8>  BoezemSet  := Parameters/Systeem/BoezemSet;
+
+	parameter<String>  Set_name       := BoezemSet/name[Set_nr];
+	parameter<Float32> AandeelAanvoer := BoezemSet/AandeelAanvoer[Set_nr];
+	parameter<meter>   Neerslaghoogte := convert(Parameters/Gebeurtenis/Neerslag - Parameters/Gebeurtenis/Bodemberging, meter), Descr = "De neerslag die op het oppervlak blijft na de berging in de bodem.";
+	parameter<meter>   Gemaalhoogte   := convert(Parameters/Systeem/Gemaalcapaciteit * Parameters/Gebeurtenis/Tijdvenster, meter), Descr = "Wat een gemaal in het tijdvenster kan wegpompen, als hoogte over het polderoppervlak.";
+
+	container PerPolder
+	: Descr = "De balans per vlak van het rekengebied, in m3 over het tijdvenster."
+	{
+		attribute<Bool>       IsVrijAfwaterend (Polder) := /Classifications/Waterbom/VlakType/IsVrijAfwaterend[Polder/VlakType_rel];
+		attribute<Waterschap> Waterschap_rel   (Polder) := Polder/Waterschap_rel;
+		attribute<m3>         Neerslag         (Polder) := Neerslaghoogte * convert(Polder/Oppervlak_Raster, meter2), Descr = "Het volume van de bui op de cellen van het vlak.";
+		attribute<m3>         Gemaalcapaciteit (Polder) := Gemaalhoogte * convert(Polder/Oppervlak_Raster, meter2), Descr = "Wat het gemaal in het tijdvenster kan wegpompen.";
+		attribute<m3>         Aanbod           (Polder) := IsVrijAfwaterend ? Neerslag : min_elem(Neerslag, Gemaalcapaciteit), Descr = "Wat het vlak aan de boezem wil afgeven: alles bij vrije afwatering, anders tot de capaciteit van het gemaal.";
+		attribute<m3>         Afgevoerd        (Polder) := IsVrijAfwaterend ? Neerslag : Aanbod * PerBoezem/Maalfactor[Waterschap_rel], Descr = "Wat het vlak werkelijk aan de boezem afgeeft.";
+		attribute<m3>         Maalstop         (Polder) := Aanbod - Afgevoerd, Descr = "Wat het gemaal had kunnen pompen maar niet kwijt kon op de boezem.";
+		attribute<m3>         Rest             (Polder) := Neerslag - Afgevoerd, Descr = "Wat in het vlak blijft staan.";
+		attribute<mm>         Rest_mm          (Polder) := Polder/Oppervlak_Raster > 0[ha] ? convert(Rest / convert(Polder/Oppervlak_Raster, meter2), mm) : (0f / 0f)[mm], Descr = "Het water dat blijft staan als hoogte over het vlak.";
+	}
+
+	container PerBoezem
+	: Descr = "De balans per boezem, een per waterschap, in m3 over het tijdvenster."
+	{
+		attribute<m3>      Neerslag      (Waterschap) := sum(PerPolder/Neerslag, PerPolder/Waterschap_rel);
+		attribute<m3>      AanbodVrij    (Waterschap) := sum(PerPolder/IsVrijAfwaterend ? PerPolder/Aanbod : 0[m3], PerPolder/Waterschap_rel), Descr = "Wat de vrij afwaterende vlakken aan de boezem leveren.";
+		attribute<m3>      AanbodGemalen (Waterschap) := sum(PerPolder/IsVrijAfwaterend ? 0[m3] : PerPolder/Aanbod, PerPolder/Waterschap_rel), Descr = "Wat de gemalen aan de boezem willen leveren.";
+		attribute<m3>      Capaciteit    (Waterschap) := AandeelAanvoer * (AanbodVrij + AanbodGemalen), Descr = "Wat de boezem in het tijdvenster naar buiten kan afvoeren of zelf kan bergen.";
+		attribute<Float32> Maalfactor    (Waterschap) := AanbodGemalen > 0[m3] ? min_elem(max_elem(Capaciteit - AanbodVrij, 0[m3]) / AanbodGemalen, 1f) : 1f, Descr = "Het deel van hun aanbod dat de gemalen kwijt kunnen; onder een betekent dat er een maalstop is.";
+		attribute<m3>      Ontvangen     (Waterschap) := sum(PerPolder/Afgevoerd, PerPolder/Waterschap_rel), Descr = "Wat de boezem ontvangt en naar buiten afvoert of bergt.";
+		attribute<m3>      Overbelast    (Waterschap) := max_elem(AanbodVrij - Capaciteit, 0[m3]), Descr = "Wat de vrij afwaterende vlakken meer leveren dan de boezem aankan; dat staat op de boezem en zit in Ontvangen.";
+		attribute<m3>      Rest          (Waterschap) := sum(PerPolder/Rest, PerPolder/Waterschap_rel);
+		attribute<Float64> Verschil      (Waterschap) := abs(float64((Neerslag - Ontvangen - Rest) / 1[m3])) / max_elem(float64(Neerslag / 1[m3]), 1d), Descr = "Het verschil tussen de neerslag en wat de boezem ontvangt plus wat in de polders blijft, als aandeel van de neerslag.";
+		parameter<Float64> MaxVerschil := max(Verschil), IntegrityCheck = "this < 0.0001", Descr = "Het grootste verschil over de boezems; sluit de balans niet tot op een tienduizendste, dan faalt de controle.";
+	}
+
+	container Totaal
+	: Descr = "De balans over het rekengebied."
+	{
+		parameter<m3>     Neerslag      := sum(PerPolder/Neerslag);
+		parameter<m3>     Ontvangen     := sum(PerBoezem/Ontvangen), Descr = "Wat de boezems ontvangen.";
+		parameter<m3>     Maalstop      := sum(PerPolder/Maalstop);
+		parameter<m3>     Rest          := sum(PerPolder/Rest), Descr = "Wat in de polders blijft staan.";
+		parameter<UInt32> AantalMaalstop := sum(uint32(PerPolder/Maalstop > 0[m3])), Descr = "Het aantal vlakken waarvan het gemaal door de boezem minder pompt.";
+	}
+
+	container R0 := /Templates/Waterbom/Inundatie_T(PerPolder/Rest)
+	, Descr = "De waterstand en de diepte als elke polder het water houdt dat hij niet kwijt kan.";
+}
