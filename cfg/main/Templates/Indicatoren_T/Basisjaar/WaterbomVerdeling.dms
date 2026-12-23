@@ -1,0 +1,90 @@
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// Dit is RSOpen, de open source versie van het model RuimteScanner. Het scipt wordt uitgegeven onder GNU-GPL licentie.
+//
+// RSOpen is ontwikkeld door PBL Planbureau voor de Leefomgeving, i.s.m Object Vision, VU Vrije Universiteit Amsterdam en Deltares
+// Opdrachtgever/ontwikkelaar PBL: Bas van Bemmel (Bas.vanBemmel@pbl.nl)
+// Contactpersoon/ontwikkelaar Object Vision: Jip Claassens (jclaassens@objectvision.nl)
+// Contactpersoon/ontwikkelaar Deltares: Bart Rijken (bart.rijken@deltares.nl)
+//
+// De verdeling van het water over de polders in de Waterbom (#950, #954), op de stand van het basisjaar, met de kaarten en de tabel die
+// niet van het jaar afhangen (#957).
+//
+// Onderdeel: Waterbom
+// Herkomst: geen eigen bronbestanden; de verdeelregels staan in Templates/Waterbom/Verdeling_T
+//
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+container WaterbomVerdeling
+: Descr = "De verdeling van het water over de polders in de Waterbom (#954). Hij staat alleen in het basisjaar, omdat V1 en V2 de polders rangschikken op de inwoners en de schade van het basisjaar; de container Waterbom van elk jaar leest zijn dieptekaarten hier, zodat alle jaren hetzelfde water krijgen (#956)."
+{
+	container PerBoezemSet := for_each_ne(/ModelParameters/Waterbom/Systeem/BoezemSet/name, '/Templates/Waterbom/Verdeling_T(' + string(ID(/ModelParameters/Waterbom/Systeem/BoezemSet)) + 'b, VolledigeVulling/PerPolderTotaal/Inwoners, VolledigeVulling/PerPolderTotaal/Schade_Totaal)')
+	, Descr = "De gewenste verdeling volgens de vijf verdeelregels en wat het transport daarvan in het tijdvenster haalt, per set van de boezem.";
+
+	container VolledigeVulling := Waterbom/Effecten/Effecten_T('VolledigeVulling', /BaseData/Water/Waterbom/VolledigeVulling/Inundatie/Diepte)
+	, Descr = "De effecten in het basisjaar als elke polder tot de maximale waterstand van de verdeelregels vol staat (#954); de inwoners en de schade per polder (PerPolderTotaal) zijn de grondslag van de rangorde in V1 en V2.";
+
+	unit<UInt8> Testwaarde : NrOfRows = 10
+	, Descr = "De parameters van de Waterbom die op een testwaarde staan, tot Deltares de waarden levert (#950, #953)."
+	{
+		attribute<String> name : ['Neerslag', 'Duur', 'Tijdvenster', 'Bodemberging', 'Gemaalcapaciteit', 'Inlaat', 'MaxWaterstandBovenMaaiveld', 'MaxPeilstijging', 'AandeelAanvoer', 'Drooglegging_Gemiddeld'], IntegrityCheck = "all(IsDefined(this))";
+
+		parameter<UInt32> AantalAlle         := #/BaseData/Water/Waterbom/Polder;
+		parameter<UInt32> AantalMetGemaal    := sum(uint32(!/Classifications/Waterbom/VlakType/IsVrijAfwaterend[/BaseData/Water/Waterbom/Polder/VlakType_rel])), Descr = "De polders die niet vrij afwateren en dus met de gemaalcapaciteit rekenen.";
+		parameter<UInt32> AantalDoetMee      := sum(uint32(/BaseData/Water/Waterbom/VolledigeVulling/DoetMee)), Descr = "De polders die meedoen in de verdeelregels en dus met de inlaat en de maximale waterstand rekenen.";
+		parameter<UInt32> AantalPeilAfgeleid := /BaseData/Water/Waterbom/Controle/AantalPeilAfgeleid;
+		parameter<String> Bron_Inlaat        := = 'PropValue(PerBoezemSet/' + /ModelParameters/Waterbom/Systeem/BoezemSet/name[0b] + '/Inlaat, ' + quote('Source') + ')', Descr = "De bron van de inlaat, die in Verdeling_T staat.";
+	}
+
+	container Write
+	: Descr = "De uitvoer van #957 die niet van het jaar afhangt: de diepte per dieptekaart, de reserveringslaag per set en verdeelregel, en de testwaarden. De kaarten liggen op de uitsnede, met dezelfde cellen als /Geography/rdc_25m, en dragen hun ligging in de tif zelf (gdalwrite.grid) en in een tfw."
+	{
+		parameter<String> StorageStr_Kaart        := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_@V@_'+/ModelParameters/StudyArea+'.tif', Descr = "De kaarten die niet van het jaar afhangen, de diepte en de reservering (#957), zonder jaar in de naam; @V@ is de soort kaart en de variant.";
+
+		container Diepte      := for_each_nedvat(/BaseData/Water/Waterbom/Dieptekaart/name, 'PerBoezemSet/' + /BaseData/Water/Waterbom/Dieptekaart/Diepte_pad, /BaseData/Water/Waterbom/Uitsnede, Meter, replace(StorageStr_Kaart, '@V@', 'Diepte_' + /BaseData/Water/Waterbom/Dieptekaart/name), 'gdalwrite.grid'), Descr = "De waterdiepte in m als tif. GeoDMS schrijft geen NODATA-tag: leeg staat in de tif als NaN.";
+		container Reservering := for_each_nedvat(Waterbom/Impl/SetRegel/name, 'Waterbom/Kaarten/Reservering/' + Waterbom/Impl/SetRegel/name, /BaseData/Water/Waterbom/Uitsnede, UInt8, replace(StorageStr_Kaart, '@V@', 'Reservering_' + Waterbom/Impl/SetRegel/name), 'gdalwrite.grid'), Descr = "Kaarten/Reservering van de Waterbom als tif.";
+
+		unit<UInt32> Testwaarden := range(uint32, 0, #Testwaarde)
+		, StorageName = "=replace(Waterbom/Impl/StorageStr_Tabel, '@V@', 'Testwaarden')"
+		, StorageType = "gdalwrite.vect"
+		, Descr = "Hoeveel polders van het rekengebied op een testwaarde rekenen, per parameter met zijn waarde en zijn bron."
+		{
+			attribute<String> Parameternaam := union_data(., Testwaarde/name);
+			attribute<String> Waarde        :=
+				union_data(.
+					, string(/ModelParameters/Waterbom/Gebeurtenis/Neerslag) + ' mm'
+					, string(/ModelParameters/Waterbom/Gebeurtenis/Duur) + ' uur'
+					, string(/ModelParameters/Waterbom/Gebeurtenis/Tijdvenster) + ' uur'
+					, string(/ModelParameters/Waterbom/Gebeurtenis/Bodemberging) + ' mm'
+					, string(/ModelParameters/Waterbom/Systeem/Gemaalcapaciteit) + ' mm per dag'
+					, 'gelijk aan de gemaalcapaciteit'
+					, string(/ModelParameters/Waterbom/Systeem/MaxWaterstandBovenMaaiveld) + ' m'
+					, string(/ModelParameters/Waterbom/Systeem/MaxPeilstijging) + ' m'
+					, AsList(/ModelParameters/Waterbom/Systeem/BoezemSet/name + ' ' + string(/ModelParameters/Waterbom/Systeem/BoezemSet/AandeelAanvoer), ', ')
+					, string(/BaseData/Water/Waterbom/Uitgangspeil/Drooglegging_Gemiddeld) + ' m'
+				);
+			attribute<UInt32> AantalPolders := union_data(., Testwaarde/AantalAlle, Testwaarde/AantalAlle, Testwaarde/AantalAlle, Testwaarde/AantalAlle, Testwaarde/AantalMetGemaal, Testwaarde/AantalDoetMee, Testwaarde/AantalDoetMee, Testwaarde/AantalDoetMee, Testwaarde/AantalAlle, Testwaarde/AantalPeilAfgeleid);
+			attribute<String> Bron          :=
+				union_data(.
+					, PropValue(/ModelParameters/Waterbom/Gebeurtenis/Neerslag, 'Source')
+					, PropValue(/ModelParameters/Waterbom/Gebeurtenis/Duur, 'Source')
+					, PropValue(/ModelParameters/Waterbom/Gebeurtenis/Tijdvenster, 'Source')
+					, PropValue(/ModelParameters/Waterbom/Gebeurtenis/Bodemberging, 'Source')
+					, PropValue(/ModelParameters/Waterbom/Systeem/Gemaalcapaciteit, 'Source')
+					, Testwaarde/Bron_Inlaat
+					, PropValue(/ModelParameters/Waterbom/Systeem/MaxWaterstandBovenMaaiveld, 'Source')
+					, PropValue(/ModelParameters/Waterbom/Systeem/MaxPeilstijging, 'Source')
+					, PropValue(/ModelParameters/Waterbom/Systeem/BoezemSet/AandeelAanvoer, 'Source')
+					, PropValue(/BaseData/Water/Waterbom/Uitgangspeil/Drooglegging_Gemiddeld, 'Source')
+				);
+		}
+	}
+
+	parameter<String> Generate := 'Ready'
+	, ExplicitSuppliers = "=AsList('Write/Diepte/' + /BaseData/Water/Waterbom/Dieptekaart/name, ';') + ';' + AsList('Write/Reservering/' + Waterbom/Impl/SetRegel/name, ';') + ';Write/Testwaarden/Parameternaam;'
+		+ AsList('/BaseData/Water/Waterbom/Balans/' + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/PerBoezem/MaxVerschil', ';') + ';'
+		+ AsList('PerBoezemSet/' + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Controle/MaxAfwijking', ';') + ';'
+		+ AsList('PerBoezemSet/' + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Transport/Waterbalans/MaxVerschil', ';') + ';'
+		+ AsList('PerBoezemSet/' + /BaseData/Water/Waterbom/Dieptekaart/Inundatie_pad + '/Controle/MaxAfwijking', ';')"
+	, Descr = "Schrijft de kaarten en de testwaarden en rekent de controles op de balans, de verdeling, het transport en de inundatie. Generate van de Waterbom roept dit aan.";
+}
