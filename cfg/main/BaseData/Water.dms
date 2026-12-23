@@ -176,22 +176,34 @@ container Water
 		}
 
 		unit<UInt64> Cel := select_with_org_rel(IsDefined(Polder_rel) ? IsDefined(Uitgangspeil/Uitgangspeil[Polder_rel]) : FALSE)
-		, Descr = "De cellen van 25 m in een polder van het rekengebied met een uitgangspeil, waarover de waterstand bij een volume rekent (#952)."
+		, Descr = "De cellen van 25 m in een polder van het rekengebied met een uitgangspeil, waarover de waterstand bij een volume rekent (#952). Elke cel heeft een waterdeel en een landdeel (Deel)."
 		{
-			attribute<Polder> Polder_rel := ../Polder_rel[org_rel];
-			attribute<meter>  Maaiveld   := /SourceData/Water/Polders/Maaiveld[org_rel];
-			attribute<Float64> Bodem     := float64(max_elem(MakeDefined(Maaiveld, Uitgangspeil/Uitgangspeil[Polder_rel]), Uitgangspeil/Uitgangspeil[Polder_rel]) / 1[meter]), Descr = "De hoogte in m NAP waarboven de cel water bergt: het maaiveld, maar niet lager dan het uitgangspeil. Een cel zonder maaiveld in het AHN is water en bergt vanaf het uitgangspeil.";
+			attribute<Polder>      Polder_rel        := ../Polder_rel[org_rel];
+			attribute<meter>       Maaiveld          := /SourceData/Water/Polders/Maaiveld[org_rel];
+			attribute<Float64>     Bodem             := float64(max_elem(MakeDefined(Maaiveld, Uitgangspeil/Uitgangspeil[Polder_rel]), Uitgangspeil/Uitgangspeil[Polder_rel]) / 1[meter]), Descr = "De hoogte in m NAP waarboven het landdeel van de cel water bergt: het maaiveld, maar niet lager dan het uitgangspeil.";
+			attribute<AdminDomain> AdminDomain_rel   := mapping(/Geography/rdc_25m, AdminDomain)[org_rel];
+			attribute<Float64>     WaterOppervlak_m2 := IsDefined(Maaiveld) ? min_elem(max_elem(float64(MakeDefined(/BaseData/Grondgebruik/BGT/IsDefinedAndNotNoData/WaterOpp_AdminDomain[AdminDomain_rel], 0[meter2]) / 1[meter2]), 0d), CelOppervlak_m2) : CelOppervlak_m2, Descr = "Het wateroppervlak van de cel uit de BGT in m2, begrensd op de cel. Een cel zonder maaiveld in het AHN is helemaal water.";
 		}
 
-		unit<UInt64> Gesorteerd := select_with_org_rel(const(TRUE, Cel))
-		, Descr = "De cellen van Cel oplopend gesorteerd op hun bodem, met per polder het volume dat tot de bodem van elke cel past (#952). Inundatie_T zoekt hierin bij een volume de waterstand."
+		unit<UInt64> Deel := union_unit_uint64(Cel, Cel)
+		, Descr = "Elke cel van Cel twee keer: eerst zijn waterdeel, dat vanaf het uitgangspeil bergt, en dan zijn landdeel, de rest van de cel, dat vanaf de bodem van de cel bergt (#952). Een van de twee kan een oppervlak van nul hebben."
 		{
-			attribute<Cel>     Cel_rel    := index(Cel/Bodem)[org_rel];
-			attribute<Polder>  Polder_rel := Cel/Polder_rel[Cel_rel];
-			attribute<Float64> Bodem      := Cel/Bodem[Cel_rel];
-			attribute<Float64> Aantal     := float64(cumulate(const(1, Gesorteerd, UInt32), Polder_rel)), Descr = "Het aantal cellen van de polder met een bodem tot en met die van deze cel.";
-			attribute<Float64> BodemSom   := cumulate(Bodem, Polder_rel);
-			attribute<Float64> Volume     := (Aantal * Bodem - BodemSom) * CelOppervlak_m2, Descr = "Het volume in m3 dat in de polder past tot een waterstand gelijk aan de bodem van deze cel.";
+			attribute<Cel>     Cel_rel      := union_data(., id(Cel), id(Cel));
+			attribute<Polder>  Polder_rel   := Cel/Polder_rel[Cel_rel];
+			attribute<Float64> Bodem        := union_data(., float64(Uitgangspeil/Uitgangspeil[Cel/Polder_rel] / 1[meter]), Cel/Bodem), Descr = "De hoogte in m NAP waarboven het deel water bergt.";
+			attribute<Float64> Oppervlak_m2 := union_data(., Cel/WaterOppervlak_m2, CelOppervlak_m2 - Cel/WaterOppervlak_m2);
+		}
+
+		unit<UInt64> Gesorteerd := select_with_org_rel(const(TRUE, Deel))
+		, Descr = "De delen van Deel oplopend gesorteerd op hun bodem, met per polder het volume dat tot de bodem van elk deel past (#952). Inundatie_T zoekt hierin bij een volume de waterstand."
+		{
+			attribute<Deel>    Deel_rel             := index(Deel/Bodem)[org_rel];
+			attribute<Polder>  Polder_rel           := Deel/Polder_rel[Deel_rel];
+			attribute<Float64> Bodem                := Deel/Bodem[Deel_rel];
+			attribute<Float64> Oppervlak_m2         := Deel/Oppervlak_m2[Deel_rel];
+			attribute<Float64> OppervlakTotEnMet_m2 := cumulate(Oppervlak_m2, Polder_rel), Descr = "Het oppervlak in m2 van de delen van de polder met een bodem tot en met die van dit deel.";
+			attribute<Float64> BodemSom             := cumulate(Oppervlak_m2 * Bodem, Polder_rel);
+			attribute<Float64> Volume               := OppervlakTotEnMet_m2 * Bodem - BodemSom, Descr = "Het volume in m3 dat in de polder past tot een waterstand gelijk aan de bodem van dit deel.";
 		}
 
 		unit<UInt8> Stap := range(UInt8, 0b, /ModelParameters/Waterbom/Systeem/TabelAantalStappen + 1b)
@@ -203,16 +215,16 @@ container Water
 		unit<UInt32> Tabel := combine(Polder, Stap)
 		, Descr = "De waterstand tegen het volume en het natte oppervlak per polder in stappen van ModelParameters/Waterbom/Systeem/TabelStap (#952), om de berging van een polder te lezen. Het rekenen gebruikt Gesorteerd en niet deze tabel."
 		{
-			attribute<Polder>  Polder_rel := first_rel;
-			attribute<Stap>    Stap_rel   := second_rel;
-			attribute<meter>   Waterstand := Uitgangspeil/Uitgangspeil[Polder_rel] + Stap/Hoogte[Stap_rel], Descr = "De waterstand in m NAP.";
+			attribute<Polder>  Polder_rel            := first_rel;
+			attribute<Stap>    Stap_rel              := second_rel;
+			attribute<meter>   Waterstand            := Uitgangspeil/Uitgangspeil[Polder_rel] + Stap/Hoogte[Stap_rel], Descr = "De waterstand in m NAP.";
 
-			attribute<Tabel>   Cel_Tabel_rel (Cel) := combine_data(Tabel, Cel/Polder_rel, Cel_Stap_rel), Descr = "De eerste stap van de tabel waarbij de cel onder water staat.";
-			attribute<Stap>    Cel_Stap_rel  (Cel) := value(roundUp((Cel/Bodem - float64(Uitgangspeil/Uitgangspeil[Cel/Polder_rel] / 1[meter])) / float64(/ModelParameters/Waterbom/Systeem/TabelStap / 1[meter])), Stap);
-			attribute<Float64> Aantal     := float64(cumulate(pcount(Cel_Tabel_rel), Polder_rel)), Descr = "Het aantal cellen met hun bodem tot de waterstand.";
-			attribute<Float64> BodemSom   := cumulate(sum(Cel/Bodem, Cel_Tabel_rel), Polder_rel);
-			attribute<m3>      Volume     := float32((Aantal * float64(Waterstand / 1[meter]) - BodemSom) * CelOppervlak_m2)[m3], Descr = "Het volume boven het uitgangspeil tot de waterstand.";
-			attribute<ha>      NatOppervlak := float32(Aantal * CelOppervlak_m2 / 10000d)[ha], Descr = "Het oppervlak met de bodem tot de waterstand, inclusief wat bij het uitgangspeil al nat is.";
+			attribute<Tabel>   Deel_Tabel_rel (Deel) := combine_data(Tabel, Deel/Polder_rel, Deel_Stap_rel), Descr = "De eerste stap van de tabel waarbij het deel onder water staat.";
+			attribute<Stap>    Deel_Stap_rel  (Deel) := value(roundUp((Deel/Bodem - float64(Uitgangspeil/Uitgangspeil[Deel/Polder_rel] / 1[meter])) / float64(/ModelParameters/Waterbom/Systeem/TabelStap / 1[meter])), Stap);
+			attribute<Float64> OppervlakTotEnMet_m2  := cumulate(sum(Deel/Oppervlak_m2, Deel_Tabel_rel), Polder_rel), Descr = "Het oppervlak in m2 van de delen met hun bodem tot de waterstand.";
+			attribute<Float64> BodemSom              := cumulate(sum(Deel/Oppervlak_m2 * Deel/Bodem, Deel_Tabel_rel), Polder_rel);
+			attribute<m3>      Volume                := float32(OppervlakTotEnMet_m2 * float64(Waterstand / 1[meter]) - BodemSom)[m3], Descr = "Het volume boven het uitgangspeil tot de waterstand.";
+			attribute<ha>      NatOppervlak          := float32(OppervlakTotEnMet_m2 / 10000d)[ha], Descr = "Het oppervlak met de bodem tot de waterstand, inclusief wat bij het uitgangspeil al nat is.";
 		}
 
 		container VolledigeVulling
@@ -221,7 +233,7 @@ container Water
 			attribute<Bool>    DoetMee (Polder) := Polder/RekentAlsPolder && IsDefined(Polder/Maaiveld) && IsDefined(Uitgangspeil/Uitgangspeil) && Polder/Oppervlak_Raster > 0[ha], Descr = "Doet de polder mee in de verdeelregels? Niet de vrij afwaterende hoge gronden en niet de vlakken zonder maaiveld, uitgangspeil of cel op het raster; die houden hun eigen water.";
 			attribute<meter>   Waterstand (Polder) := min_elem(Polder/Maaiveld + /ModelParameters/Waterbom/Systeem/MaxWaterstandBovenMaaiveld, Uitgangspeil/Uitgangspeil + /ModelParameters/Waterbom/Systeem/MaxPeilstijging), Descr = "De maximale waterstand in m NAP: het gemiddelde maaiveld plus MaxWaterstandBovenMaaiveld, maar niet hoger dan het uitgangspeil plus MaxPeilstijging.";
 			attribute<Float64> Waterstand_W (Polder) := float64(Waterstand / 1[meter]);
-			attribute<m3>      Volume (Polder) := DoetMee ? float32(sum(Gesorteerd/Bodem < Waterstand_W[Gesorteerd/Polder_rel] ? (Waterstand_W[Gesorteerd/Polder_rel] - Gesorteerd/Bodem) * CelOppervlak_m2 : 0d, Gesorteerd/Polder_rel))[m3] : 0[m3], Descr = "Het volume boven het uitgangspeil tot de maximale waterstand.";
+			attribute<m3>      Volume (Polder) := DoetMee ? float32(sum(Gesorteerd/Bodem < Waterstand_W[Gesorteerd/Polder_rel] ? (Waterstand_W[Gesorteerd/Polder_rel] - Gesorteerd/Bodem) * Gesorteerd/Oppervlak_m2 : 0d, Gesorteerd/Polder_rel))[m3] : 0[m3], Descr = "Het volume boven het uitgangspeil tot de maximale waterstand.";
 			container Inundatie := /Templates/Waterbom/Inundatie_T(Volume), Descr = "De waterstand en de diepte bij volledige vulling.";
 		}
 
