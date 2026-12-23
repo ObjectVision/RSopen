@@ -7,8 +7,8 @@
 // Contactpersoon/ontwikkelaar Object Vision: Jip Claassens (jclaassens@objectvision.nl)
 // Contactpersoon/ontwikkelaar Deltares: Bart Rijken (bart.rijken@deltares.nl)
 //
-// De effecten van de Waterbom (#950, #956) in het basisjaar of een zichtjaar: wat er in het rekengebied staat, en
-// wat een dieptekaart van de Waterbom daarvan raakt. Het sjabloon staat in het basisjaar en in elk zichtjaar als de container Waterbom.
+// De Waterbom (#950, #956) in het basisjaar of een zichtjaar: de verdeling van het water over de polders, de kaarten per variant en
+// wat een dieptekaart van de stand van het jaar raakt. Het sjabloon staat in het basisjaar en in elk zichtjaar als de container Waterbom.
 //
 // Onderdeel: Waterbom
 // Herkomst: geen eigen bronbestanden; de schade volgt de SSM voor het regionale watersysteem (SchadeBijDiepte_T)
@@ -16,133 +16,35 @@
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 Template Waterbom_T
-: Descr = "De effecten van de Waterbom (#956) in dit basisjaar of zichtjaar, binnen het rekengebied uit ModelParameters/Waterbom. Invoer is wat de Waterbom uit het jaar leest, levend of uit de tifs van Write_Invoer (#957). Blootstelling zegt wat er staat en hangt niet van de diepte af; Effecten_T zegt wat een dieptekaart van de Waterbom daarvan raakt: getroffen inwoners, blootgestelde waarde, schade en nat oppervlak. PerKaart, KaartPolder en Ruimtebeslag zetten de dieptekaarten van de verdeling naast elkaar, Polderlaag schrijft ze per polder als GeoPackage en GeoParquet, en Kaarten schrijft in het basisjaar de diepte per cel en de reservering als tif (#957). De waterbalans en de verdeling over de polders veranderen niet met het jaar (#956), dus dezelfde dieptekaart komt op de stand van het basisjaar en op die van een zichtjaar."
+: Descr = "De uitkomsten van de Waterbom (#956) in dit basisjaar of zichtjaar, binnen het rekengebied uit ModelParameters/Waterbom. Kaarten geeft per variant van #950 (set van de boezem, verdeelregel en kaartsoort) de diepte, de getroffen inwoners, de schade en de polders die bergen. PerKaart, Vergelijking, Polderlaag en Ruimtebeslag zetten de varianten naast elkaar in tabellen en per polder, en Effecten heeft alle effecten per dieptekaart. Invoer, Blootstelling en Rekengebied zeggen wat er in het jaar staat, los van de diepte. De verdeling verandert niet met het jaar (#956) en staat daarom alleen in het basisjaar; een zichtjaar legt dezelfde dieptekaarten op zijn eigen stand. Generate schrijft de uitvoer van #957, en in Impl staan de hulpitems en de schrijvers."
 {
 	//
 	parameter<String> Zichtjaar_name;
 	//
 
-	parameter<Bool>   IsBasisjaar             := lowercase(Zichtjaar_name) == lowercase('Basisjaar');
-	unit<IPoint>      Uitsnede                := /BaseData/Water/Waterbom/Uitsnede, Descr = "Het stuk van het raster van 25 m om het rekengebied waarop de effecten rekenen (#957).";
-	parameter<String> Koppeling               := '[/BaseData/Water/Waterbom/Uitsnede/AdminDomain_rel]', Descr = "De opzoeking van de kaarten van het jaar op AdminDomain naar de uitsnede, voor SchadeBijDiepte_T.";
-	attribute<Bool>   IsRekengebied (Uitsnede) := Uitsnede/IsRekengebied;
+	parameter<Bool> IsBasisjaar := lowercase(Zichtjaar_name) == lowercase('Basisjaar');
+	unit<IPoint>    Uitsnede    := /BaseData/Water/Waterbom/Uitsnede, Descr = "Het stuk van het raster van 25 m om het rekengebied waarop de effecten rekenen (#957).";
 
-	parameter<String> StorageStr              := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_Schade_@V@_'+Zichtjaar_name+'_'+/ModelParameters/StudyArea+'.tif', Descr = "De schadekaarten als tif per cel; @V@ is de dieptekaart en de groep.";
-	parameter<String> StorageStr_BovenDrempel := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_BovenDrempel_@V@_'+Zichtjaar_name+'_'+/ModelParameters/StudyArea+'.tif', Descr = "De kaarten van de woningen en de bedrijfsvloer boven de drempel; @V@ is de dieptekaart en de groep.";
-	parameter<String> StorageStr_Tabel        := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_@V@_'+Zichtjaar_name+'_'+/ModelParameters/StudyArea+'.csv', Descr = "De tabellen van de Waterbom; @V@ is de naam van de tabel.";
-	parameter<String> StorageStr_Kaart        := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_@V@_'+/ModelParameters/StudyArea+'.tif', Descr = "De kaarten die niet van het jaar afhangen, de diepte en de reservering (#957), zonder jaar in de naam; @V@ is de soort kaart en de variant.";
-	parameter<String> StorageStr_Polders      := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_Polders_'+Zichtjaar_name+'_'+/ModelParameters/StudyArea, Descr = "De polderlaag van #957 zonder extensie, die als gpkg en als parquet wordt geschreven.";
-	parameter<String> StorageStr_Invoer       := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_Invoer/@V@_'+Zichtjaar_name+'_'+/ModelParameters/StudyArea+'.tif', Descr = "De kaarten van het jaar die de Waterbom op de uitsnede wegschrijft (Invoer); @V@ is de kaart.";
-
-	container Invoer := = /ModelParameters/IndicatorenOntkoppeld ? 'Read_T()' : 'Calc'
-	, Descr = "Wat de Waterbom uit het jaar leest, op de uitsnede (#957). Met ModelParameters/IndicatorenOntkoppeld op TRUE zijn dat de tifs die Write_Invoer in een eerder proces schreef, zodat Generate de landelijke keten van het jaar niet rekent; anders is het Calc, levend uit het jaar. Geen fingerprint, net als bij de ketens: bestaat de tif, dan wordt hij gelezen, dus na een nieuwe allocatie hoort Write_Invoer opnieuw.";
-
-	container Calc
-	: Descr = "De inwoners, de woningen, de banen en het landgebruik van het jaar, en onder Schade de kaarten die het schadesjabloon uit de overstromingsschade leest (Jaar/Levend in SchadeBijDiepte_T), levend uit het jaar op de uitsnede."
+	container Kaarten
+	: Descr = "De kaarten per variant van de Waterbom op de uitsnede: per grootheid een kaart per dieptekaart (set van de boezem, verdeelregel en kaartsoort), om de varianten naast elkaar te leggen. De diepte en de reservering zijn in elk jaar gelijk. De inwoners en de schade horen bij de stand van dit jaar en vragen de invoer van dit jaar: met ModelParameters/IndicatorenOntkoppeld op TRUE geven ze een fout zolang Write_Invoer voor dit jaar niet gedraaid is. Deze items schrijven niets; dat doet Impl/Write_Basisjaar."
 	{
-		attribute<Persoon> Inwoners (Uitsnede) := ThisYear/Bevolking/Inwoners[Uitsnede/AdminDomain_rel];
-		attribute<Woning>  Woningen (Uitsnede) := ThisYear/Stand/Aantal_Woningen_Totaal[Uitsnede/AdminDomain_rel];
-		attribute<Job>     Banen    (Uitsnede) := ThisYear/Stand/Aantal_Banen_Totaal[Uitsnede/AdminDomain_rel];
-		attribute</Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding> Landgebruik (Uitsnede) := ThisYear/LandgebruikskaartNL2120/Result_Hoofdklasse_ZonderVerharding[Uitsnede/AdminDomain_rel];
-		container Schade := for_each_nedv(Blootstelling/Waarde/Jaar/Kaart/name, 'Blootstelling/Waarde/Jaar/Levend/' + Blootstelling/Waarde/Jaar/Kaart/name, Uitsnede, Float32), Descr = "De blootstelling per SSM-categorie en de bouwwijze, de kaarten van Jaar/Levend in het schadesjabloon. Elke aanroep van het sjabloon in de Waterbom krijgt Invoer/Schade als JaarPad.";
+		container Diepte            := for_each_nedv(/BaseData/Water/Waterbom/Kaart/name, Impl/VerdelingPad + /BaseData/Water/Waterbom/Kaart/Diepte_pad, Uitsnede, Meter)
+		, Descr = "De waterdiepte per cel van 25 m in m, per dieptekaart, vanaf het maaiveld of vanaf het uitgangspeil waar het maaiveld lager ligt (#952); nul waar geen water op het land staat, leeg buiten het rekengebied.";
+		container GetroffenInwoners := for_each_nedv(/BaseData/Water/Waterbom/Kaart/name, 'Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/GetroffenInwoners', Uitsnede, Persoon)
+		, Descr = "De inwoners per cel waar het water boven het vloerpeil komt, per dieptekaart, op de stand van dit jaar (Effecten_T).";
+		container Schade            := for_each_nedv(/BaseData/Water/Waterbom/Kaart/name, 'Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/Schade/Totaal', Uitsnede, Eur)
+		, Descr = "De schade per cel in euro bij de diepte van de cel, wonen, bedrijven en overig samen, per dieptekaart, op de stand van dit jaar (Effecten_T).";
+		container Reservering       := for_each_nedv(Impl/Volume/SetRegel/name, 'UInt8(Impl/Berging/Ontvangen[value(uint32(Uitsnede/Polder_rel) + ' + string(ID(Impl/Volume/SetRegel) * #/BaseData/Water/Waterbom/Polder) + ', Impl/Berging/SetRegelPolder)] > 0[m3])', Uitsnede, UInt8)
+		, Descr = "De reserveringslaag per variant (set en verdeelregel): een voor de cellen van de polders die in de gewenste verdeling water van andere polders bergen, nul elders in de uitsnede. Dezelfde polders als Impl/Berging; bij R0 is de laag overal nul.";
 	}
-
-	container Write
-	: Descr = "Calc als tif per kaart onder Indicatoren/<casus>/Waterbom_Invoer, voor Read_T."
-	{
-		attribute<Persoon> Inwoners (Uitsnede) := Calc/Inwoners, StorageName = "=replace(StorageStr_Invoer, '@V@', 'Inwoners')", StorageType = "gdalwrite.grid";
-		attribute<Woning>  Woningen (Uitsnede) := Calc/Woningen, StorageName = "=replace(StorageStr_Invoer, '@V@', 'Woningen')", StorageType = "gdalwrite.grid";
-		attribute<Job>     Banen    (Uitsnede) := Calc/Banen, StorageName = "=replace(StorageStr_Invoer, '@V@', 'Banen')", StorageType = "gdalwrite.grid";
-		attribute</Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding> Landgebruik (Uitsnede) := Calc/Landgebruik, StorageName = "=replace(StorageStr_Invoer, '@V@', 'Landgebruik')", StorageType = "gdalwrite.grid";
-		container Schade := for_each_nedvat(Blootstelling/Waarde/Jaar/Kaart/name, 'Calc/Schade/' + Blootstelling/Waarde/Jaar/Kaart/name, Uitsnede, Float32, replace(StorageStr_Invoer, '@V@', 'Schade_' + Blootstelling/Waarde/Jaar/Kaart/name), 'gdalwrite.grid');
-	}
-
-	parameter<String> Write_Invoer := 'Ready'
-	, ExplicitSuppliers = "='Write/Inwoners;Write/Woningen;Write/Banen;Write/Landgebruik;' + AsList('Write/Schade/' + Blootstelling/Waarde/Jaar/Kaart/name, ';')"
-	, Descr = "Schrijft de invoer van dit jaar in een eigen proces, voor een Generate met ModelParameters/IndicatorenOntkoppeld op TRUE. Een zichtjaar leest ook de invoer van het basisjaar, dus die van het basisjaar hoort er dan ook te staan.";
-	container Blootstelling
-	: Descr = "Wat er in dit jaar staat, los van de diepte: de grondslag van de effecten en van de vergelijking tussen het basisjaar en een zichtjaar (#956)."
-	{
-		attribute<Persoon> Inwoners      (Uitsnede) := Invoer/Inwoners;
-		attribute<Woning>  Woningen      (Uitsnede) := Invoer/Woningen;
-		attribute<Job>     Banen         (Uitsnede) := Invoer/Banen;
-		attribute<Woning>  WoningenErbij (Uitsnede) := = IsBasisjaar ? 'const(0[Woning], Uitsnede)' : 'Woningen - Basisjaar/Waterbom/Blootstelling/Woningen', Descr = "De woningen die er sinds het basisjaar netto bij zijn gekomen; negatief waar er meer is gesloopt dan gebouwd.";
-		attribute<Job>     BanenErbij    (Uitsnede) := = IsBasisjaar ? 'const(0[Job], Uitsnede)'    : 'Banen - Basisjaar/Waterbom/Blootstelling/Banen', Descr = "De banen die er sinds het basisjaar netto bij zijn gekomen.";
-		attribute</Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding> Landgebruik (Uitsnede) := Invoer/Landgebruik, Descr = "Het landgebruik van dit jaar op de klassen van de landgebruikskaart zonder verhardingsklassen, voor het ruimtebeslag.";
-
-		container Waarde := Templates/Indicatoren/SchadeBijDiepte_T('Rekengebied', Uitsnede, Koppeling, 'Invoer/Schade', const(null_f, Uitsnede, Meter), float32(IsRekengebied), StorageStr, StorageStr_BovenDrempel, FALSE)
-		, Descr = "Het sjabloon voor de schade met het hele rekengebied als nat oppervlak en zonder diepte, alleen om Waarde/Blootgesteld te lezen: het maximale schadebedrag van alles wat in het rekengebied staat. De schade zelf is hier leeg, want er is geen diepte.";
-	}
-
-	container Rekengebied
-	: Descr = "De sommen van de blootstelling over het rekengebied."
-	{
-		parameter<Ha>      Oppervlak     := sum(float32(IsRekengebied) * AdminDomain/NrHaPerCell);
-		parameter<Persoon> Inwoners      := sum(Blootstelling/Inwoners      * float32(IsRekengebied));
-		parameter<Woning>  Woningen      := sum(Blootstelling/Woningen      * float32(IsRekengebied));
-		parameter<Job>     Banen         := sum(Blootstelling/Banen         * float32(IsRekengebied));
-		parameter<Woning>  WoningenErbij := sum(Blootstelling/WoningenErbij * float32(IsRekengebied));
-		parameter<Job>     BanenErbij    := sum(Blootstelling/BanenErbij    * float32(IsRekengebied));
-		parameter<Eur>     Waarde_Wonen     := Blootstelling/Waarde/Blootgesteld/PerNL/Wonen;
-		parameter<Eur>     Waarde_Bedrijven := Blootstelling/Waarde/Blootgesteld/PerNL/Bedrijven;
-		parameter<Eur>     Waarde_Overig    := Blootstelling/Waarde/Blootgesteld/PerNL/Overig;
-		parameter<Eur>     Waarde_Totaal    := Blootstelling/Waarde/Blootgesteld/PerNL/Totaal;
-	}
-
-	container VolledigeVulling := Effecten_T('VolledigeVulling', /BaseData/Water/Waterbom/VolledigeVulling/Inundatie/Diepte)
-	, Descr = "De effecten als elke polder tot de maximale waterstand van de verdeelregels vol staat (#954), de grondslag van de rangorde in V1 en V2.";
-
-	container PerPolder
-	: Descr = "De getroffen inwoners en de schade bij volledige vulling per polder, altijd die van het basisjaar: de verdeling verandert niet met het jaar (#954, #956)."
-	{
-		attribute<Persoon> InwonersVol (/BaseData/Water/Waterbom/Polder) := = IsBasisjaar ? 'sum(VolledigeVulling/GetroffenInwoners, Uitsnede/Polder_rel)' : 'Basisjaar/Waterbom/PerPolder/InwonersVol';
-		attribute<Eur>     SchadeVol   (/BaseData/Water/Waterbom/Polder) := = IsBasisjaar ? 'sum(VolledigeVulling/Schade/Totaal, Uitsnede/Polder_rel)'     : 'Basisjaar/Waterbom/PerPolder/SchadeVol';
-	}
-
-	container Verdeling := for_each_ne(/ModelParameters/Waterbom/Systeem/BoezemSet/name, '/Templates/Waterbom/Verdeling_T(' + string(ID(/ModelParameters/Waterbom/Systeem/BoezemSet)) + 'b, PerPolder/InwonersVol, PerPolder/SchadeVol)')
-	, Descr = "De gewenste verdeling volgens de vijf verdeelregels, per set van de boezem (#954).";
-
-	parameter<String> VerdelingPad := IsBasisjaar ? 'Verdeling/' : 'Basisjaar/Waterbom/Verdeling/', Descr = "Waar de dieptekaarten van de verdeling staan: een zichtjaar neemt die van het basisjaar, zodat beide jaren hetzelfde water krijgen (#956).";
-
-	container BlootstellingPerPolder
-	: Descr = "De blootstelling van dit jaar opgeteld per polder, voor de nieuwbouw in bergingsgebied (#956)."
-	{
-		attribute<Persoon> Inwoners      (/BaseData/Water/Waterbom/Polder) := sum(Blootstelling/Inwoners,      Uitsnede/Polder_rel);
-		attribute<Woning>  Woningen      (/BaseData/Water/Waterbom/Polder) := sum(Blootstelling/Woningen,      Uitsnede/Polder_rel);
-		attribute<Job>     Banen         (/BaseData/Water/Waterbom/Polder) := sum(Blootstelling/Banen,         Uitsnede/Polder_rel);
-		attribute<Woning>  WoningenErbij (/BaseData/Water/Waterbom/Polder) := sum(Blootstelling/WoningenErbij, Uitsnede/Polder_rel);
-		attribute<Job>     BanenErbij    (/BaseData/Water/Waterbom/Polder) := sum(Blootstelling/BanenErbij,    Uitsnede/Polder_rel);
-	}
-
-	container Berging
-	: Descr = "Welke polders een verdeelregel als berging gebruikt: de polders die in de gewenste verdeling water ontvangen (#956). Daar telt de nieuwbouw in bergingsgebied; R0 bergt nergens extra water."
-	{
-		unit<UInt32>  SetRegelPolder := range(uint32, 0, #/ModelParameters/Waterbom/Systeem/BoezemSet * #/Classifications/Waterbom/Verdeelregel * #/BaseData/Water/Waterbom/Polder), Descr = "Per set, verdeelregel en polder, in die volgorde, zoals de tabellen van de verdeling per set achter elkaar.";
-		attribute<m3> Ontvangen (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Tabel/Ontvangen') + ')';
-	}
-
-	container Volume
-	: Descr = "Het volume dat een verdeelregel van de ene polder naar de andere wil brengen en wat daarvan in het tijdvenster lukt, per set van de boezem en verdeelregel (#955, #957)."
-	{
-		unit<UInt32>  SetRegel  := range(uint32, 0, #/ModelParameters/Waterbom/Systeem/BoezemSet * #/Classifications/Waterbom/Verdeelregel)
-		, Descr = "Per set en verdeelregel, in die volgorde: de varianten van #950."
-		{
-			attribute<String> name := /ModelParameters/Waterbom/Systeem/BoezemSet/name[value(ID(.) / #/Classifications/Waterbom/Verdeelregel, /ModelParameters/Waterbom/Systeem/BoezemSet)] + '_' + /Classifications/Waterbom/Verdeelregel/name[value(ID(.) % #/Classifications/Waterbom/Verdeelregel, /Classifications/Waterbom/Verdeelregel)];
-		}
-		attribute<m3> Gewenst   (SetRegel) := ='union_data(SetRegel, ' + AsItemList(VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Transport/Gewenst_Verplaatst') + ')';
-		attribute<m3> Werkelijk (SetRegel) := ='union_data(SetRegel, ' + AsItemList(VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Transport/Werkelijk_Verplaatst') + ')';
-	}
-
-	container Effecten := for_each_ne(/BaseData/Water/Waterbom/Kaart/name, 'Effecten_T(' + quote(/BaseData/Water/Waterbom/Kaart/name) + ', ' + VerdelingPad + /BaseData/Water/Waterbom/Kaart/Diepte_pad + ')')
-	, Descr = "De effecten op elke dieptekaart van de verdeling (#956): per set van de boezem, verdeelregel en kaartsoort, op de stand van dit jaar.";
 
 	container PerKaart
 	: Descr = "De effecten per dieptekaart, de vergelijking tussen de verdeelregels (#956). De nieuwbouw in bergingsgebied telt de woningen en banen die sinds het basisjaar zijn bijgekomen in de polders die de regel als berging gebruikt; in het basisjaar is hij nul. Het verschil tussen een zichtjaar en het basisjaar staat in Vergelijking."
 	{
-		attribute<Volume/SetRegel> SetRegel_rel (/BaseData/Water/Waterbom/Kaart) := value(uint32(/BaseData/Water/Waterbom/Kaart/Set_rel) * #/Classifications/Waterbom/Verdeelregel + uint32(/BaseData/Water/Waterbom/Kaart/Verdeelregel_rel), Volume/SetRegel);
+		attribute<Impl/Volume/SetRegel> SetRegel_rel (/BaseData/Water/Waterbom/Kaart) := value(uint32(/BaseData/Water/Waterbom/Kaart/Set_rel) * #/Classifications/Waterbom/Verdeelregel + uint32(/BaseData/Water/Waterbom/Kaart/Verdeelregel_rel), Impl/Volume/SetRegel);
 		attribute<Bool>    IsGewenst            (/BaseData/Water/Waterbom/Kaart) := /BaseData/Water/Waterbom/Kaart/Kaartsoort_rel == /Classifications/Waterbom/Kaartsoort/V/Gewenst;
-		attribute<m3>      Verplaatst           (/BaseData/Water/Waterbom/Kaart) := IsGewenst ? Volume/Gewenst[SetRegel_rel] : Volume/Werkelijk[SetRegel_rel], Descr = "Het volume dat de regel bij deze kaart van de ene polder naar de andere brengt: bij de gewenste verdeling alles wat hij wil verplaatsen, na transport wat in het tijdvenster lukt.";
-		attribute<m3>      NietVerplaatst       (/BaseData/Water/Waterbom/Kaart) := IsGewenst ? 0[m3] : Volume/Gewenst[SetRegel_rel] - Volume/Werkelijk[SetRegel_rel], Descr = "Wat de regel wilde verplaatsen maar in het tijdvenster niet weg kon, het restvolume van #950; nul bij de gewenste verdeling.";
+		attribute<m3>      Verplaatst           (/BaseData/Water/Waterbom/Kaart) := IsGewenst ? Impl/Volume/Gewenst[SetRegel_rel] : Impl/Volume/Werkelijk[SetRegel_rel], Descr = "Het volume dat de regel bij deze kaart van de ene polder naar de andere brengt: bij de gewenste verdeling alles wat hij wil verplaatsen, na transport wat in het tijdvenster lukt.";
+		attribute<m3>      NietVerplaatst       (/BaseData/Water/Waterbom/Kaart) := IsGewenst ? 0[m3] : Impl/Volume/Gewenst[SetRegel_rel] - Impl/Volume/Werkelijk[SetRegel_rel], Descr = "Wat de regel wilde verplaatsen maar in het tijdvenster niet weg kon, het restvolume van #950; nul bij de gewenste verdeling.";
 		attribute<Persoon> Inwoners             (/BaseData/Water/Waterbom/Kaart) := ='union_data(/BaseData/Water/Waterbom/Kaart, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/Totaal/Inwoners') + ')';
 		attribute<Ha>      Oppervlak            (/BaseData/Water/Waterbom/Kaart) := ='union_data(/BaseData/Water/Waterbom/Kaart, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/Totaal/Oppervlak') + ')';
 		attribute<Eur>     Waarde               (/BaseData/Water/Waterbom/Kaart) := ='union_data(/BaseData/Water/Waterbom/Kaart, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/Totaal/Waarde') + ')';
@@ -154,35 +56,6 @@ Template Waterbom_T
 		attribute<UInt32>  PoldersInBerging     (/BaseData/Water/Waterbom/Kaart) := sum(uint32(KaartPolder/IsBerging), KaartPolder/Kaart_rel);
 		attribute<Woning>  WoningenErbijInBerging (/BaseData/Water/Waterbom/Kaart) := sum(KaartPolder/WoningenErbij, KaartPolder/Kaart_rel);
 		attribute<Job>     BanenErbijInBerging  (/BaseData/Water/Waterbom/Kaart) := sum(KaartPolder/BanenErbij, KaartPolder/Kaart_rel);
-	}
-
-	unit<UInt32> KaartPolder := combine(/BaseData/Water/Waterbom/Kaart, /BaseData/Water/Waterbom/Polder)
-	, Descr = "De effecten per dieptekaart en polder (#956), en of de polder bij die kaart als berging dient."
-	{
-		attribute</BaseData/Water/Waterbom/Kaart>  Kaart_rel  := first_rel;
-		attribute</BaseData/Water/Waterbom/Polder> Polder_rel := second_rel;
-
-		attribute<Persoon> Inwoners             := ='union_data(KaartPolder, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/PerPolderTotaal/Inwoners') + ')';
-		attribute<Ha>      Oppervlak            := ='union_data(KaartPolder, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/PerPolderTotaal/Oppervlak') + ')';
-		attribute<Eur>     Waarde               := ='union_data(KaartPolder, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/PerPolderTotaal/Waarde') + ')';
-		attribute<Eur>     Schade_Totaal        := ='union_data(KaartPolder, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/PerPolderTotaal/Schade_Totaal') + ')';
-		attribute<Woning>  WoningenBovenDrempel := ='union_data(KaartPolder, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/PerPolderTotaal/WoningenBovenDrempel') + ')';
-
-		attribute<Berging/SetRegelPolder> SetRegelPolder_rel := value(uint32(PerKaart/SetRegel_rel[Kaart_rel]) * #/BaseData/Water/Waterbom/Polder + uint32(Polder_rel), Berging/SetRegelPolder), Descr = "De rij van de set, de verdeelregel en de polder in de tabellen van de verdeling.";
-		attribute<Bool>    IsBerging     := Berging/Ontvangen[SetRegelPolder_rel] > 0[m3], Descr = "Ontvangt de polder in de gewenste verdeling van deze regel water?";
-		attribute<Woning>  WoningenErbij := IsBerging ? BlootstellingPerPolder/WoningenErbij[Polder_rel] : 0[Woning];
-		attribute<Job>     BanenErbij    := IsBerging ? BlootstellingPerPolder/BanenErbij[Polder_rel]    : 0[Job];
-	}
-
-	container Ruimtebeslag
-	: Descr = "Het natte oppervlak per dieptekaart naar het landgebruik van dit jaar (#956)."
-	{
-		unit<UInt32> KaartLandgebruik := combine(/BaseData/Water/Waterbom/Kaart, /Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding)
-		{
-			attribute<String> Kaart_name       := /BaseData/Water/Waterbom/Kaart/name[first_rel];
-			attribute<String> Landgebruik_name := /Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding/name[second_rel];
-			attribute<Ha>     Oppervlak        := ='union_data(KaartLandgebruik, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/Ruimtebeslag') + ')';
-		}
 	}
 
 	container Vergelijking
@@ -225,7 +98,7 @@ Template Waterbom_T
 		container BoezemVerschil    := for_each_ne(GrootheidBoezem/name, 'KaartBoezem/' + GrootheidBoezem/name + ' - BoezemInBasisjaar/' + GrootheidBoezem/name);
 
 		unit<UInt32> Write := range(uint32, 0, #/BaseData/Water/Waterbom/Kaart)
-		, StorageName = "=replace(StorageStr_Tabel, '@V@', 'Vergelijking')"
+		, StorageName = "=replace(Impl/StorageStr_Tabel, '@V@', 'Vergelijking')"
 		, StorageType = "gdalwrite.vect"
 		, Descr = "De vergelijkingstabel per dieptekaart. Volumes in m3, oppervlak in ha, waarde en schade in euro; _Basisjaar is het basisjaar, _Zichtjaar het jaar van deze map en _Verschil het verschil."
 		{
@@ -265,7 +138,7 @@ Template Waterbom_T
 		}
 
 		unit<UInt32> Write_PerBoezem := range(uint32, 0, #KaartBoezem)
-		, StorageName = "=replace(StorageStr_Tabel, '@V@', 'VergelijkingPerBoezem')"
+		, StorageName = "=replace(Impl/StorageStr_Tabel, '@V@', 'VergelijkingPerBoezem')"
 		, StorageType = "gdalwrite.vect"
 		, Descr = "De effecten per dieptekaart en boezem in het basisjaar, in dit jaar en het verschil, in dezelfde eenheden als Write."
 		{
@@ -292,29 +165,29 @@ Template Waterbom_T
 	container Polderlaag
 	: Descr = "De polderkaart van #957: per dieptekaart en polder de rol van de polder, het volume, de waterstand en de effecten in het basisjaar, in dit jaar en het verschil, met de geometrie van de polder. Een rij per kaart en polder; wie een kaart wil zien, filtert op Kaart. Geschreven als GeoPackage voor Deltares en als GeoParquet. Volumes in m3, waterstand en peil in m NAP, oppervlak in ha, waarde en schade in euro."
 	{
-		unit<UInt32> SetRegelPolder := Berging/SetRegelPolder;
+		unit<UInt32> SetRegelPolder := Impl/Berging/SetRegelPolder;
 
-		attribute<m3> Rest                 (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Tabel/Rest') + ')', Descr = "Het water dat in R0 in de polder blijft staan.";
-		attribute<m3> Gewenst              (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Tabel/Gewenst') + ')';
-		attribute<m3> Afgestaan            (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Tabel/Afgestaan') + ')';
-		attribute<m3> Capaciteit           (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Tabel/Capaciteit') + ')', Descr = "Wat de polder boven R0 nog kan bergen tot de maximale waterstand (#954).";
-		attribute<Float64> Score           (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Tabel/Score') + ')', Descr = "Waarop de regel de polders rangschikt, de laagste eerst (Tabel/Score in Verdeling_T): m NAP in R1, inwoners per m3 in V1, euro per m3 in V2.";
-		attribute<UInt32> Rangorde         (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Tabel/Rangorde') + ')', Descr = "De plaats van de polder in de rangorde van R1, V1 en V2, vanaf een.";
-		attribute<m3> Gerealiseerd         (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Transport/Gerealiseerd') + ')';
-		attribute<m3> Opgenomen            (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Transport/Opgenomen') + ')';
-		attribute<m3> Afgegeven            (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Transport/Afgegeven') + ')';
-		attribute<m3> NietVerplaatstNaTransport (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Transport/NietVerplaatst') + ')';
+		attribute<m3> Rest                 (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(Impl/VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Tabel/Rest') + ')', Descr = "Het water dat in R0 in de polder blijft staan.";
+		attribute<m3> Gewenst              (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(Impl/VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Tabel/Gewenst') + ')';
+		attribute<m3> Afgestaan            (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(Impl/VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Tabel/Afgestaan') + ')';
+		attribute<m3> Capaciteit           (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(Impl/VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Tabel/Capaciteit') + ')', Descr = "Wat de polder boven R0 nog kan bergen tot de maximale waterstand (#954).";
+		attribute<Float64> Score           (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(Impl/VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Tabel/Score') + ')', Descr = "Waarop de regel de polders rangschikt, de laagste eerst (Tabel/Score in Verdeling_T): m NAP in R1, inwoners per m3 in V1, euro per m3 in V2.";
+		attribute<UInt32> Rangorde         (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(Impl/VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Tabel/Rangorde') + ')', Descr = "De plaats van de polder in de rangorde van R1, V1 en V2, vanaf een.";
+		attribute<m3> Gerealiseerd         (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(Impl/VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Transport/Gerealiseerd') + ')';
+		attribute<m3> Opgenomen            (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(Impl/VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Transport/Opgenomen') + ')';
+		attribute<m3> Afgegeven            (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(Impl/VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Transport/Afgegeven') + ')';
+		attribute<m3> NietVerplaatstNaTransport (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(Impl/VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Transport/NietVerplaatst') + ')';
 
 		attribute<Bool>   IsGewenst      (KaartPolder) := PerKaart/IsGewenst[KaartPolder/Kaart_rel];
 		attribute<Bool>   DoetMee        (KaartPolder) := /BaseData/Water/Waterbom/VolledigeVulling/DoetMee[KaartPolder/Polder_rel], Descr = "Doet de polder mee in de verdeelregels? De vrij afwaterende hoge gronden en de vlakken zonder maaiveld of uitgangspeil houden hun eigen water.";
 		attribute<m3>     Volume_R0      (KaartPolder) := Rest[KaartPolder/SetRegelPolder_rel], Descr = "Het water dat in R0 in de polder blijft staan, bij de set van de kaart.";
 		attribute<m3>     VolumeKaart    (KaartPolder) := IsGewenst ? Gewenst[KaartPolder/SetRegelPolder_rel] : Gerealiseerd[KaartPolder/SetRegelPolder_rel], Descr = "Het volume boven het uitgangspeil dat bij deze kaart in de polder staat.";
-		attribute<m3>     Erbij          (KaartPolder) := IsGewenst ? Berging/Ontvangen[KaartPolder/SetRegelPolder_rel] : Opgenomen[KaartPolder/SetRegelPolder_rel], Descr = "Het volume dat de polder boven R0 van andere polders bergt.";
+		attribute<m3>     Erbij          (KaartPolder) := IsGewenst ? Impl/Berging/Ontvangen[KaartPolder/SetRegelPolder_rel] : Opgenomen[KaartPolder/SetRegelPolder_rel], Descr = "Het volume dat de polder boven R0 van andere polders bergt.";
 		attribute<m3>     Eraf           (KaartPolder) := IsGewenst ? Afgestaan[KaartPolder/SetRegelPolder_rel] : Afgegeven[KaartPolder/SetRegelPolder_rel], Descr = "Het volume dat de polder ten opzichte van R0 aan andere polders afgeeft.";
 		attribute<m3>     NietWeg        (KaartPolder) := IsGewenst ? 0[m3] : NietVerplaatstNaTransport[KaartPolder/SetRegelPolder_rel], Descr = "Wat de regel uit de polder wilde halen maar in het tijdvenster niet weg kon, het restvolume van #950; nul bij de gewenste verdeling.";
 		attribute<String> Rol            (KaartPolder) := !DoetMee ? 'doet niet mee' : Erbij > 0[m3] ? 'bergt water' : Eraf > 0[m3] ? 'geeft water af' : 'ongewijzigd', Descr = "De rol van de polder bij deze kaart ten opzichte van R0: bergt water van andere polders, geeft water af, ongewijzigd, of doet niet mee in de verdeelregels.";
-		attribute<meter>  Waterstand     (KaartPolder) := ='union_data(KaartPolder, ' + AsItemList(VerdelingPad + /BaseData/Water/Waterbom/Kaart/Inundatie_pad + '/Waterstand') + ')', Descr = "De waterstand in m NAP; leeg voor een polder zonder cel met een bodem.";
-		attribute<meter>  Peilstijging   (KaartPolder) := ='union_data(KaartPolder, ' + AsItemList(VerdelingPad + /BaseData/Water/Waterbom/Kaart/Inundatie_pad + '/Peilstijging') + ')', Descr = "De stijging van het water boven het uitgangspeil.";
+		attribute<meter>  Waterstand     (KaartPolder) := ='union_data(KaartPolder, ' + AsItemList(Impl/VerdelingPad + /BaseData/Water/Waterbom/Kaart/Inundatie_pad + '/Waterstand') + ')', Descr = "De waterstand in m NAP; leeg voor een polder zonder cel met een bodem.";
+		attribute<meter>  Peilstijging   (KaartPolder) := ='union_data(KaartPolder, ' + AsItemList(Impl/VerdelingPad + /BaseData/Water/Waterbom/Kaart/Inundatie_pad + '/Peilstijging') + ')', Descr = "De stijging van het water boven het uitgangspeil.";
 
 		container InBasisjaar := for_each_ne(Vergelijking/GrootheidBoezem/name, Vergelijking/BasisjaarPad + 'KaartPolder/' + Vergelijking/GrootheidBoezem/name), Descr = "De effecten per kaart en polder in het basisjaar.";
 		container Verschil    := for_each_ne(Vergelijking/GrootheidBoezem/name, 'KaartPolder/' + Vergelijking/GrootheidBoezem/name + ' - InBasisjaar/' + Vergelijking/GrootheidBoezem/name), Descr = "Dit jaar min het basisjaar; nul in het basisjaar.";
@@ -371,96 +244,82 @@ Template Waterbom_T
 			}
 		}
 
-		container Gpkg    := Write_T(StorageStr_Polders + '.gpkg'), Descr = "De polderlaag als GeoPackage voor Deltares.";
-		container Parquet := Write_T(StorageStr_Polders + '.parquet'), Descr = "De polderlaag als GeoParquet voor RSopen.";
+		container Gpkg    := Write_T(Impl/StorageStr_Polders + '.gpkg'), Descr = "De polderlaag als GeoPackage voor Deltares.";
+		container Parquet := Write_T(Impl/StorageStr_Polders + '.parquet'), Descr = "De polderlaag als GeoParquet voor RSopen.";
 	}
 
-	Template Read_T
-	: Descr = "De invoer van dit jaar, teruggelezen uit de tifs van Write. Alleen geinstantieerd met ModelParameters/IndicatorenOntkoppeld op TRUE, zodat er zonder die schakelaar geen lezer is van een bestand dat er niet staat."
+	container Ruimtebeslag
+	: Descr = "Het natte oppervlak per dieptekaart naar het landgebruik van dit jaar (#956)."
 	{
-		attribute<Persoon> Inwoners (Uitsnede) : StorageName = "=replace(StorageStr_Invoer, '@V@', 'Inwoners')", StorageType = "gdal.grid", StorageReadOnly = "True";
-		attribute<Woning>  Woningen (Uitsnede) : StorageName = "=replace(StorageStr_Invoer, '@V@', 'Woningen')", StorageType = "gdal.grid", StorageReadOnly = "True";
-		attribute<Job>     Banen    (Uitsnede) : StorageName = "=replace(StorageStr_Invoer, '@V@', 'Banen')", StorageType = "gdal.grid", StorageReadOnly = "True";
-		attribute</Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding> Landgebruik (Uitsnede) : StorageName = "=replace(StorageStr_Invoer, '@V@', 'Landgebruik')", StorageType = "gdal.grid", StorageReadOnly = "True";
-		container Schade := for_each_ndvat(Blootstelling/Waarde/Jaar/Kaart/name, Uitsnede, Float32, replace(StorageStr_Invoer, '@V@', 'Schade_' + Blootstelling/Waarde/Jaar/Kaart/name), 'gdal.grid');
-	}
-
-	Template Kaarten_T
-	: Descr = "De uitvoer van #957 die niet van het jaar afhangt, omdat een zichtjaar de verdeling van het basisjaar neemt: de diepte per dieptekaart, de reserveringslaag per variant en de testwaarden. Bestaat alleen in het basisjaar, zodat een proces dat het basisjaar en een zichtjaar rekent elk bestand een keer schrijft. De kaarten liggen op de uitsnede, met dezelfde cellen als /Geography/rdc_25m, en dragen hun ligging in de tif zelf (gdalwrite.grid) en in een tfw."
-	{
-		container Diepte :=
-			for_each_nedvat(
-				  /BaseData/Water/Waterbom/Kaart/name
-				, VerdelingPad + /BaseData/Water/Waterbom/Kaart/Diepte_pad
-				, Uitsnede
-				, Meter
-				, replace(StorageStr_Kaart, '@V@', 'Diepte_' + /BaseData/Water/Waterbom/Kaart/name)
-				, 'gdalwrite.grid'
-			), Descr = "De waterdiepte per cel van 25 m in m, per dieptekaart, vanaf het maaiveld of vanaf het uitgangspeil waar het maaiveld lager ligt (#952); nul waar geen water op het land staat, leeg buiten het rekengebied. GeoDMS schrijft geen NODATA-tag: leeg staat in de tif als NaN.";
-
-		container Reservering :=
-			for_each_nedvat(
-				  Volume/SetRegel/name
-				, 'UInt8(Berging/Ontvangen[value(uint32(Uitsnede/Polder_rel) + ' + string(ID(Volume/SetRegel) * #/BaseData/Water/Waterbom/Polder) + ', Berging/SetRegelPolder)] > 0[m3])'
-				, Uitsnede
-				, UInt8
-				, replace(StorageStr_Kaart, '@V@', 'Reservering_' + Volume/SetRegel/name)
-				, 'gdalwrite.grid'
-			), Descr = "De reserveringslaag per variant (set en verdeelregel): een voor de cellen van de polders die in de gewenste verdeling water van andere polders bergen, nul elders in de uitsnede. Dezelfde polders als Berging; bij R0 is de laag overal nul.";
-
-		unit<UInt8> Testwaarde : NrOfRows = 10
-		, Descr = "De parameters van de Waterbom die op een testwaarde staan, tot Deltares de waarden levert (#950, #953)."
+		unit<UInt32> KaartLandgebruik := combine(/BaseData/Water/Waterbom/Kaart, /Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding)
 		{
-			attribute<String> name : ['Neerslag', 'Duur', 'Tijdvenster', 'Bodemberging', 'Gemaalcapaciteit', 'Inlaat', 'MaxWaterstandBovenMaaiveld', 'MaxPeilstijging', 'AandeelAanvoer', 'Drooglegging_Gemiddeld'], IntegrityCheck = "all(IsDefined(this))";
-		}
-
-		parameter<UInt32> AantalAlle         := #/BaseData/Water/Waterbom/Polder;
-		parameter<UInt32> AantalMetGemaal    := sum(uint32(!/Classifications/Waterbom/VlakType/IsVrijAfwaterend[/BaseData/Water/Waterbom/Polder/VlakType_rel])), Descr = "De polders die niet vrij afwateren en dus met de gemaalcapaciteit rekenen.";
-		parameter<UInt32> AantalDoetMee      := sum(uint32(/BaseData/Water/Waterbom/VolledigeVulling/DoetMee)), Descr = "De polders die meedoen in de verdeelregels en dus met de inlaat en de maximale waterstand rekenen.";
-		parameter<UInt32> AantalPeilAfgeleid := /BaseData/Water/Waterbom/Controle/AantalPeilAfgeleid;
-		parameter<String> Bron_Inlaat        := = 'PropValue(' + VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name[0b] + '/Inlaat, ' + quote('Source') + ')', Descr = "De bron van de inlaat, die in Verdeling_T staat.";
-
-		unit<UInt32> Write_Testwaarden := range(uint32, 0, #Testwaarde)
-		, StorageName = "=replace(StorageStr_Tabel, '@V@', 'Testwaarden')"
-		, StorageType = "gdalwrite.vect"
-		, Descr = "Hoeveel polders van het rekengebied op een testwaarde rekenen, per parameter met zijn waarde en zijn bron."
-		{
-			attribute<String> Parameternaam := union_data(., Testwaarde/name);
-			attribute<String> Waarde        :=
-				union_data(.
-					, string(/ModelParameters/Waterbom/Gebeurtenis/Neerslag) + ' mm'
-					, string(/ModelParameters/Waterbom/Gebeurtenis/Duur) + ' uur'
-					, string(/ModelParameters/Waterbom/Gebeurtenis/Tijdvenster) + ' uur'
-					, string(/ModelParameters/Waterbom/Gebeurtenis/Bodemberging) + ' mm'
-					, string(/ModelParameters/Waterbom/Systeem/Gemaalcapaciteit) + ' mm per dag'
-					, 'gelijk aan de gemaalcapaciteit'
-					, string(/ModelParameters/Waterbom/Systeem/MaxWaterstandBovenMaaiveld) + ' m'
-					, string(/ModelParameters/Waterbom/Systeem/MaxPeilstijging) + ' m'
-					, AsList(/ModelParameters/Waterbom/Systeem/BoezemSet/name + ' ' + string(/ModelParameters/Waterbom/Systeem/BoezemSet/AandeelAanvoer), ', ')
-					, string(/BaseData/Water/Waterbom/Uitgangspeil/Drooglegging_Gemiddeld) + ' m'
-				);
-			attribute<UInt32> AantalPolders := union_data(., AantalAlle, AantalAlle, AantalAlle, AantalAlle, AantalMetGemaal, AantalDoetMee, AantalDoetMee, AantalDoetMee, AantalAlle, AantalPeilAfgeleid);
-			attribute<String> Bron          :=
-				union_data(.
-					, PropValue(/ModelParameters/Waterbom/Gebeurtenis/Neerslag, 'Source')
-					, PropValue(/ModelParameters/Waterbom/Gebeurtenis/Duur, 'Source')
-					, PropValue(/ModelParameters/Waterbom/Gebeurtenis/Tijdvenster, 'Source')
-					, PropValue(/ModelParameters/Waterbom/Gebeurtenis/Bodemberging, 'Source')
-					, PropValue(/ModelParameters/Waterbom/Systeem/Gemaalcapaciteit, 'Source')
-					, Bron_Inlaat
-					, PropValue(/ModelParameters/Waterbom/Systeem/MaxWaterstandBovenMaaiveld, 'Source')
-					, PropValue(/ModelParameters/Waterbom/Systeem/MaxPeilstijging, 'Source')
-					, PropValue(/ModelParameters/Waterbom/Systeem/BoezemSet/AandeelAanvoer, 'Source')
-					, PropValue(/BaseData/Water/Waterbom/Uitgangspeil/Drooglegging_Gemiddeld, 'Source')
-				);
+			attribute<String> Kaart_name       := /BaseData/Water/Waterbom/Kaart/name[first_rel];
+			attribute<String> Landgebruik_name := /Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding/name[second_rel];
+			attribute<Ha>     Oppervlak        := ='union_data(KaartLandgebruik, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/Ruimtebeslag') + ')';
 		}
 	}
 
-	container Kaarten := = IsBasisjaar ? 'Kaarten_T()' : '/Templates/Leeg'
-	, Descr = "De diepte, de reservering en de testwaarden van #957; leeg in een zichtjaar, dat ze via het Generate van het basisjaar laat schrijven.";
+	container Effecten := for_each_ne(/BaseData/Water/Waterbom/Kaart/name, 'Effecten_T(' + quote(/BaseData/Water/Waterbom/Kaart/name) + ', ' + Impl/VerdelingPad + /BaseData/Water/Waterbom/Kaart/Diepte_pad + ')')
+	, Descr = "De effecten op elke dieptekaart van de verdeling (#956): per set van de boezem, verdeelregel en kaartsoort, op de stand van dit jaar.";
 
+	unit<UInt32> KaartPolder := combine(/BaseData/Water/Waterbom/Kaart, /BaseData/Water/Waterbom/Polder)
+	, Descr = "De effecten per dieptekaart en polder (#956), en of de polder bij die kaart als berging dient."
+	{
+		attribute</BaseData/Water/Waterbom/Kaart>  Kaart_rel  := first_rel;
+		attribute</BaseData/Water/Waterbom/Polder> Polder_rel := second_rel;
+
+		attribute<Persoon> Inwoners             := ='union_data(KaartPolder, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/PerPolderTotaal/Inwoners') + ')';
+		attribute<Ha>      Oppervlak            := ='union_data(KaartPolder, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/PerPolderTotaal/Oppervlak') + ')';
+		attribute<Eur>     Waarde               := ='union_data(KaartPolder, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/PerPolderTotaal/Waarde') + ')';
+		attribute<Eur>     Schade_Totaal        := ='union_data(KaartPolder, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/PerPolderTotaal/Schade_Totaal') + ')';
+		attribute<Woning>  WoningenBovenDrempel := ='union_data(KaartPolder, ' + AsItemList('Effecten/' + /BaseData/Water/Waterbom/Kaart/name + '/PerPolderTotaal/WoningenBovenDrempel') + ')';
+
+		attribute<Impl/Berging/SetRegelPolder> SetRegelPolder_rel := value(uint32(PerKaart/SetRegel_rel[Kaart_rel]) * #/BaseData/Water/Waterbom/Polder + uint32(Polder_rel), Impl/Berging/SetRegelPolder), Descr = "De rij van de set, de verdeelregel en de polder in de tabellen van de verdeling.";
+		attribute<Bool>    IsBerging     := Impl/Berging/Ontvangen[SetRegelPolder_rel] > 0[m3], Descr = "Ontvangt de polder in de gewenste verdeling van deze regel water?";
+		attribute<Woning>  WoningenErbij := IsBerging ? Impl/BlootstellingPerPolder/WoningenErbij[Polder_rel] : 0[Woning];
+		attribute<Job>     BanenErbij    := IsBerging ? Impl/BlootstellingPerPolder/BanenErbij[Polder_rel]    : 0[Job];
+	}
+
+	container Invoer := = /ModelParameters/IndicatorenOntkoppeld ? 'Impl/Read_T()' : 'Impl/Calc'
+	, Descr = "Wat de Waterbom uit het jaar leest, op de uitsnede (#957). Met ModelParameters/IndicatorenOntkoppeld op TRUE zijn dat de tifs die Write_Invoer in een eerder proces schreef, zodat Generate de landelijke keten van het jaar niet rekent; anders is het Impl/Calc, levend uit het jaar. Geen fingerprint, net als bij de ketens: bestaat de tif, dan wordt hij gelezen, dus na een nieuwe allocatie hoort Write_Invoer opnieuw.";
+
+	container Blootstelling
+	: Descr = "Wat er in dit jaar staat, los van de diepte: de grondslag van de effecten en van de vergelijking tussen het basisjaar en een zichtjaar (#956)."
+	{
+		attribute<Persoon> Inwoners      (Uitsnede) := Invoer/Inwoners;
+		attribute<Woning>  Woningen      (Uitsnede) := Invoer/Woningen;
+		attribute<Job>     Banen         (Uitsnede) := Invoer/Banen;
+		attribute<Woning>  WoningenErbij (Uitsnede) := = IsBasisjaar ? 'const(0[Woning], Uitsnede)' : 'Woningen - Basisjaar/Waterbom/Blootstelling/Woningen', Descr = "De woningen die er sinds het basisjaar netto bij zijn gekomen; negatief waar er meer is gesloopt dan gebouwd.";
+		attribute<Job>     BanenErbij    (Uitsnede) := = IsBasisjaar ? 'const(0[Job], Uitsnede)'    : 'Banen - Basisjaar/Waterbom/Blootstelling/Banen', Descr = "De banen die er sinds het basisjaar netto bij zijn gekomen.";
+		attribute</Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding> Landgebruik (Uitsnede) := Invoer/Landgebruik, Descr = "Het landgebruik van dit jaar op de klassen van de landgebruikskaart zonder verhardingsklassen, voor het ruimtebeslag.";
+
+		container Waarde := Templates/Indicatoren/SchadeBijDiepte_T('Rekengebied', Uitsnede, Impl/Koppeling, 'Invoer/Schade', const(null_f, Uitsnede, Meter), float32(Impl/IsRekengebied), Impl/StorageStr, Impl/StorageStr_BovenDrempel, FALSE)
+		, Descr = "Het sjabloon voor de schade met het hele rekengebied als nat oppervlak en zonder diepte, alleen om Waarde/Blootgesteld te lezen: het maximale schadebedrag van alles wat in het rekengebied staat. De schade zelf is hier leeg, want er is geen diepte.";
+	}
+
+	container Rekengebied
+	: Descr = "De sommen van de blootstelling over het rekengebied."
+	{
+		parameter<Ha>      Oppervlak     := sum(float32(Impl/IsRekengebied) * AdminDomain/NrHaPerCell);
+		parameter<Persoon> Inwoners      := sum(Blootstelling/Inwoners      * float32(Impl/IsRekengebied));
+		parameter<Woning>  Woningen      := sum(Blootstelling/Woningen      * float32(Impl/IsRekengebied));
+		parameter<Job>     Banen         := sum(Blootstelling/Banen         * float32(Impl/IsRekengebied));
+		parameter<Woning>  WoningenErbij := sum(Blootstelling/WoningenErbij * float32(Impl/IsRekengebied));
+		parameter<Job>     BanenErbij    := sum(Blootstelling/BanenErbij    * float32(Impl/IsRekengebied));
+		parameter<Eur>     Waarde_Wonen     := Blootstelling/Waarde/Blootgesteld/PerNL/Wonen;
+		parameter<Eur>     Waarde_Bedrijven := Blootstelling/Waarde/Blootgesteld/PerNL/Bedrijven;
+		parameter<Eur>     Waarde_Overig    := Blootstelling/Waarde/Blootgesteld/PerNL/Overig;
+		parameter<Eur>     Waarde_Totaal    := Blootstelling/Waarde/Blootgesteld/PerNL/Totaal;
+	}
+
+	container Verdeling := = IsBasisjaar ? 'for_each_ne(/ModelParameters/Waterbom/Systeem/BoezemSet/name, Impl/Verdeling_Expr)' : '/Templates/Leeg'
+	, Descr = "De gewenste verdeling volgens de vijf verdeelregels, per set van de boezem (#954). Alleen in het basisjaar: een zichtjaar neemt de dieptekaarten van het basisjaar (Impl/VerdelingPad), zodat beide jaren hetzelfde water krijgen (#956).";
+
+	parameter<String> Write_Invoer := 'Ready'
+	, ExplicitSuppliers = "='Impl/Write/Inwoners;Impl/Write/Woningen;Impl/Write/Banen;Impl/Write/Landgebruik;' + AsList('Impl/Write/Schade/' + Blootstelling/Waarde/Jaar/Kaart/name, ';')"
+	, Descr = "Schrijft de invoer van dit jaar in een eigen proces, voor een Generate met ModelParameters/IndicatorenOntkoppeld op TRUE. Een zichtjaar leest ook de invoer van het basisjaar, dus die van het basisjaar hoort er dan ook te staan.";
 	parameter<String> Generate := 'Ready'
-	, ExplicitSuppliers = "='Vergelijking/Write/Kaart;Vergelijking/Write_PerBoezem/Kaart;Polderlaag/Gpkg/Polders/Kaart;Polderlaag/Parquet/Polders/Kaart;' + (IsBasisjaar ? AsList('Kaarten/Diepte/' + /BaseData/Water/Waterbom/Kaart/name, ';') + ';' + AsList('Kaarten/Reservering/' + Volume/SetRegel/name, ';') + ';Kaarten/Write_Testwaarden/Parameternaam;'
+	, ExplicitSuppliers = "='Vergelijking/Write/Kaart;Vergelijking/Write_PerBoezem/Kaart;Polderlaag/Gpkg/Polders/Kaart;Polderlaag/Parquet/Polders/Kaart;' + (IsBasisjaar ? AsList('Impl/Write_Basisjaar/Diepte/' + /BaseData/Water/Waterbom/Kaart/name, ';') + ';' + AsList('Impl/Write_Basisjaar/Reservering/' + Impl/Volume/SetRegel/name, ';') + ';Impl/Write_Basisjaar/Write_Testwaarden/Parameternaam;'
 		+ AsList('/BaseData/Water/Waterbom/Balans/' + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/PerBoezem/MaxVerschil', ';') + ';'
 		+ AsList('Verdeling/' + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Controle/MaxAfwijking', ';') + ';'
 		+ AsList('Verdeling/' + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Transport/Waterbalans/MaxVerschil', ';') + ';'
@@ -476,9 +335,9 @@ Template Waterbom_T
 		attribute<Meter>  Diepte (Uitsnede);
 		//
 
-		attribute<Float32> Fractie (Uitsnede) := float32(MakeDefined(Diepte > 0[Meter], FALSE) && IsRekengebied), Descr = "Een voor een natte cel in het rekengebied, anders nul.";
+		attribute<Float32> Fractie (Uitsnede) := float32(MakeDefined(Diepte > 0[Meter], FALSE) && Impl/IsRekengebied), Descr = "Een voor een natte cel in het rekengebied, anders nul.";
 
-		container Schade := Templates/Indicatoren/SchadeBijDiepte_T(Naam, Uitsnede, Koppeling, 'Invoer/Schade', Diepte, Fractie, StorageStr, StorageStr_BovenDrempel, FALSE);
+		container Schade := Templates/Indicatoren/SchadeBijDiepte_T(Naam, Uitsnede, Impl/Koppeling, 'Invoer/Schade', Diepte, Fractie, Impl/StorageStr, Impl/StorageStr_BovenDrempel, FALSE);
 
 		attribute<Persoon> GetroffenInwoners (Uitsnede) := MakeDefined(Schade/DiepteCm/Wonen > 0f, FALSE) ? Fractie * Blootstelling/Inwoners : 0[Persoon];
 		attribute<Ha>      NatOppervlak      (Uitsnede) := Fractie * AdminDomain/NrHaPerCell;
@@ -507,5 +366,142 @@ Template Waterbom_T
 		}
 
 		attribute<Ha> Ruimtebeslag (/Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding) := sum(NatOppervlak, Blootstelling/Landgebruik), Descr = "Het natte oppervlak naar het landgebruik van dit jaar.";
+	}
+
+	container Impl
+	: Descr = "De hulpitems en de schrijvers van de Waterbom: de bestandsnamen, de invoer levend, geschreven en teruggelezen, de verdeling per polder uit het basisjaar, en de uitvoer die alleen het basisjaar schrijft."
+	{
+		parameter<String> StorageStr              := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_Schade_@V@_'+Zichtjaar_name+'_'+/ModelParameters/StudyArea+'.tif', Descr = "De schadekaarten als tif per cel; @V@ is de dieptekaart en de groep.";
+		parameter<String> StorageStr_BovenDrempel := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_BovenDrempel_@V@_'+Zichtjaar_name+'_'+/ModelParameters/StudyArea+'.tif', Descr = "De kaarten van de woningen en de bedrijfsvloer boven de drempel; @V@ is de dieptekaart en de groep.";
+		parameter<String> StorageStr_Tabel        := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_@V@_'+Zichtjaar_name+'_'+/ModelParameters/StudyArea+'.csv', Descr = "De tabellen van de Waterbom; @V@ is de naam van de tabel.";
+		parameter<String> StorageStr_Kaart        := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_@V@_'+/ModelParameters/StudyArea+'.tif', Descr = "De kaarten die niet van het jaar afhangen, de diepte en de reservering (#957), zonder jaar in de naam; @V@ is de soort kaart en de variant.";
+		parameter<String> StorageStr_Polders      := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_Polders_'+Zichtjaar_name+'_'+/ModelParameters/StudyArea, Descr = "De polderlaag van #957 zonder extensie, die als gpkg en als parquet wordt geschreven.";
+		parameter<String> StorageStr_Invoer       := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Waterbom_Invoer/@V@_'+Zichtjaar_name+'_'+/ModelParameters/StudyArea+'.tif', Descr = "De kaarten van het jaar die de Waterbom op de uitsnede wegschrijft (Invoer); @V@ is de kaart.";
+
+		parameter<String> Koppeling               := '[/BaseData/Water/Waterbom/Uitsnede/AdminDomain_rel]', Descr = "De opzoeking van de kaarten van het jaar op AdminDomain naar de uitsnede, voor SchadeBijDiepte_T.";
+		attribute<Bool>   IsRekengebied (Uitsnede) := Uitsnede/IsRekengebied;
+
+		container Calc
+		: Descr = "De inwoners, de woningen, de banen en het landgebruik van het jaar, en onder Schade de kaarten die het schadesjabloon uit de overstromingsschade leest (Jaar/Levend in SchadeBijDiepte_T), levend uit het jaar op de uitsnede."
+		{
+			attribute<Persoon> Inwoners (Uitsnede) := ThisYear/Bevolking/Inwoners[Uitsnede/AdminDomain_rel];
+			attribute<Woning>  Woningen (Uitsnede) := ThisYear/Stand/Aantal_Woningen_Totaal[Uitsnede/AdminDomain_rel];
+			attribute<Job>     Banen    (Uitsnede) := ThisYear/Stand/Aantal_Banen_Totaal[Uitsnede/AdminDomain_rel];
+			attribute</Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding> Landgebruik (Uitsnede) := ThisYear/LandgebruikskaartNL2120/Result_Hoofdklasse_ZonderVerharding[Uitsnede/AdminDomain_rel];
+			container Schade := for_each_nedv(Blootstelling/Waarde/Jaar/Kaart/name, 'Blootstelling/Waarde/Jaar/Levend/' + Blootstelling/Waarde/Jaar/Kaart/name, Uitsnede, Float32), Descr = "De blootstelling per SSM-categorie en de bouwwijze, de kaarten van Jaar/Levend in het schadesjabloon. Elke aanroep van het sjabloon in de Waterbom krijgt Invoer/Schade als JaarPad.";
+		}
+
+		container Write
+		: Descr = "Calc als tif per kaart onder Indicatoren/<casus>/Waterbom_Invoer, voor Read_T."
+		{
+			attribute<Persoon> Inwoners (Uitsnede) := Calc/Inwoners, StorageName = "=replace(StorageStr_Invoer, '@V@', 'Inwoners')", StorageType = "gdalwrite.grid";
+			attribute<Woning>  Woningen (Uitsnede) := Calc/Woningen, StorageName = "=replace(StorageStr_Invoer, '@V@', 'Woningen')", StorageType = "gdalwrite.grid";
+			attribute<Job>     Banen    (Uitsnede) := Calc/Banen, StorageName = "=replace(StorageStr_Invoer, '@V@', 'Banen')", StorageType = "gdalwrite.grid";
+			attribute</Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding> Landgebruik (Uitsnede) := Calc/Landgebruik, StorageName = "=replace(StorageStr_Invoer, '@V@', 'Landgebruik')", StorageType = "gdalwrite.grid";
+			container Schade := for_each_nedvat(Blootstelling/Waarde/Jaar/Kaart/name, 'Calc/Schade/' + Blootstelling/Waarde/Jaar/Kaart/name, Uitsnede, Float32, replace(StorageStr_Invoer, '@V@', 'Schade_' + Blootstelling/Waarde/Jaar/Kaart/name), 'gdalwrite.grid');
+		}
+
+		Template Read_T
+		: Descr = "De invoer van dit jaar, teruggelezen uit de tifs van Write. Alleen geinstantieerd met ModelParameters/IndicatorenOntkoppeld op TRUE, zodat er zonder die schakelaar geen lezer is van een bestand dat er niet staat."
+		{
+			attribute<Persoon> Inwoners (Uitsnede) : StorageName = "=replace(StorageStr_Invoer, '@V@', 'Inwoners')", StorageType = "gdal.grid", StorageReadOnly = "True";
+			attribute<Woning>  Woningen (Uitsnede) : StorageName = "=replace(StorageStr_Invoer, '@V@', 'Woningen')", StorageType = "gdal.grid", StorageReadOnly = "True";
+			attribute<Job>     Banen    (Uitsnede) : StorageName = "=replace(StorageStr_Invoer, '@V@', 'Banen')", StorageType = "gdal.grid", StorageReadOnly = "True";
+			attribute</Classifications/Grondgebruik/LU_Hoofdklasse_ZonderVerharding> Landgebruik (Uitsnede) : StorageName = "=replace(StorageStr_Invoer, '@V@', 'Landgebruik')", StorageType = "gdal.grid", StorageReadOnly = "True";
+			container Schade := for_each_ndvat(Blootstelling/Waarde/Jaar/Kaart/name, Uitsnede, Float32, replace(StorageStr_Invoer, '@V@', 'Schade_' + Blootstelling/Waarde/Jaar/Kaart/name), 'gdal.grid');
+		}
+
+		container VolledigeVulling := = IsBasisjaar ? 'Effecten_T(' + quote('VolledigeVulling') + ', /BaseData/Water/Waterbom/VolledigeVulling/Inundatie/Diepte)' : '/Templates/Leeg'
+		, Descr = "De effecten als elke polder tot de maximale waterstand van de verdeelregels vol staat (#954); de inwoners en de schade per polder (PerPolderTotaal) zijn de grondslag van de rangorde in V1 en V2. Alleen in het basisjaar, net als de verdeling.";
+
+		attribute<String> Verdeling_Expr (/ModelParameters/Waterbom/Systeem/BoezemSet) := '/Templates/Waterbom/Verdeling_T(' + string(ID(/ModelParameters/Waterbom/Systeem/BoezemSet)) + 'b, Impl/VolledigeVulling/PerPolderTotaal/Inwoners, Impl/VolledigeVulling/PerPolderTotaal/Schade_Totaal)', Descr = "De aanroep van Verdeling_T voor elke set van de boezem, voor Verdeling.";
+
+		parameter<String> VerdelingPad := IsBasisjaar ? 'Verdeling/' : 'Basisjaar/Waterbom/Verdeling/', Descr = "Waar de dieptekaarten van de verdeling staan: een zichtjaar neemt die van het basisjaar, zodat beide jaren hetzelfde water krijgen (#956).";
+
+		container BlootstellingPerPolder
+		: Descr = "De blootstelling van dit jaar opgeteld per polder, voor de nieuwbouw in bergingsgebied (#956)."
+		{
+			attribute<Persoon> Inwoners      (/BaseData/Water/Waterbom/Polder) := sum(Blootstelling/Inwoners,      Uitsnede/Polder_rel);
+			attribute<Woning>  Woningen      (/BaseData/Water/Waterbom/Polder) := sum(Blootstelling/Woningen,      Uitsnede/Polder_rel);
+			attribute<Job>     Banen         (/BaseData/Water/Waterbom/Polder) := sum(Blootstelling/Banen,         Uitsnede/Polder_rel);
+			attribute<Woning>  WoningenErbij (/BaseData/Water/Waterbom/Polder) := sum(Blootstelling/WoningenErbij, Uitsnede/Polder_rel);
+			attribute<Job>     BanenErbij    (/BaseData/Water/Waterbom/Polder) := sum(Blootstelling/BanenErbij,    Uitsnede/Polder_rel);
+		}
+
+		container Berging
+		: Descr = "Welke polders een verdeelregel als berging gebruikt: de polders die in de gewenste verdeling water ontvangen (#956). Daar telt de nieuwbouw in bergingsgebied; R0 bergt nergens extra water."
+		{
+			unit<UInt32>  SetRegelPolder := range(uint32, 0, #/ModelParameters/Waterbom/Systeem/BoezemSet * #/Classifications/Waterbom/Verdeelregel * #/BaseData/Water/Waterbom/Polder), Descr = "Per set, verdeelregel en polder, in die volgorde, zoals de tabellen van de verdeling per set achter elkaar.";
+			attribute<m3> Ontvangen (SetRegelPolder) := ='union_data(SetRegelPolder, ' + AsItemList(VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Tabel/Ontvangen') + ')';
+		}
+
+		container Volume
+		: Descr = "Het volume dat een verdeelregel van de ene polder naar de andere wil brengen en wat daarvan in het tijdvenster lukt, per set van de boezem en verdeelregel (#955, #957)."
+		{
+			unit<UInt32>  SetRegel  := range(uint32, 0, #/ModelParameters/Waterbom/Systeem/BoezemSet * #/Classifications/Waterbom/Verdeelregel)
+			, Descr = "Per set en verdeelregel, in die volgorde: de varianten van #950."
+			{
+				attribute<String> name := /ModelParameters/Waterbom/Systeem/BoezemSet/name[value(ID(.) / #/Classifications/Waterbom/Verdeelregel, /ModelParameters/Waterbom/Systeem/BoezemSet)] + '_' + /Classifications/Waterbom/Verdeelregel/name[value(ID(.) % #/Classifications/Waterbom/Verdeelregel, /Classifications/Waterbom/Verdeelregel)];
+			}
+			attribute<m3> Gewenst   (SetRegel) := ='union_data(SetRegel, ' + AsItemList(VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Transport/Gewenst_Verplaatst') + ')';
+			attribute<m3> Werkelijk (SetRegel) := ='union_data(SetRegel, ' + AsItemList(VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name + '/Transport/Werkelijk_Verplaatst') + ')';
+		}
+
+		Template Write_Basisjaar_T
+		: Descr = "De uitvoer van #957 die niet van het jaar afhangt, omdat een zichtjaar de verdeling van het basisjaar neemt: de diepte per dieptekaart, de reserveringslaag per variant en de testwaarden. Bestaat alleen in het basisjaar, zodat een proces dat het basisjaar en een zichtjaar rekent elk bestand een keer schrijft. De kaarten liggen op de uitsnede, met dezelfde cellen als /Geography/rdc_25m, en dragen hun ligging in de tif zelf (gdalwrite.grid) en in een tfw."
+		{
+			container Diepte      := for_each_nedvat(/BaseData/Water/Waterbom/Kaart/name, 'Kaarten/Diepte/' + /BaseData/Water/Waterbom/Kaart/name, Uitsnede, Meter, replace(StorageStr_Kaart, '@V@', 'Diepte_' + /BaseData/Water/Waterbom/Kaart/name), 'gdalwrite.grid'), Descr = "Kaarten/Diepte als tif. GeoDMS schrijft geen NODATA-tag: leeg staat in de tif als NaN.";
+			container Reservering := for_each_nedvat(Volume/SetRegel/name, 'Kaarten/Reservering/' + Volume/SetRegel/name, Uitsnede, UInt8, replace(StorageStr_Kaart, '@V@', 'Reservering_' + Volume/SetRegel/name), 'gdalwrite.grid'), Descr = "Kaarten/Reservering als tif.";
+
+			unit<UInt8> Testwaarde : NrOfRows = 10
+			, Descr = "De parameters van de Waterbom die op een testwaarde staan, tot Deltares de waarden levert (#950, #953)."
+			{
+				attribute<String> name : ['Neerslag', 'Duur', 'Tijdvenster', 'Bodemberging', 'Gemaalcapaciteit', 'Inlaat', 'MaxWaterstandBovenMaaiveld', 'MaxPeilstijging', 'AandeelAanvoer', 'Drooglegging_Gemiddeld'], IntegrityCheck = "all(IsDefined(this))";
+			}
+
+			parameter<UInt32> AantalAlle         := #/BaseData/Water/Waterbom/Polder;
+			parameter<UInt32> AantalMetGemaal    := sum(uint32(!/Classifications/Waterbom/VlakType/IsVrijAfwaterend[/BaseData/Water/Waterbom/Polder/VlakType_rel])), Descr = "De polders die niet vrij afwateren en dus met de gemaalcapaciteit rekenen.";
+			parameter<UInt32> AantalDoetMee      := sum(uint32(/BaseData/Water/Waterbom/VolledigeVulling/DoetMee)), Descr = "De polders die meedoen in de verdeelregels en dus met de inlaat en de maximale waterstand rekenen.";
+			parameter<UInt32> AantalPeilAfgeleid := /BaseData/Water/Waterbom/Controle/AantalPeilAfgeleid;
+			parameter<String> Bron_Inlaat        := = 'PropValue(' + VerdelingPad + /ModelParameters/Waterbom/Systeem/BoezemSet/name[0b] + '/Inlaat, ' + quote('Source') + ')', Descr = "De bron van de inlaat, die in Verdeling_T staat.";
+
+			unit<UInt32> Write_Testwaarden := range(uint32, 0, #Testwaarde)
+			, StorageName = "=replace(StorageStr_Tabel, '@V@', 'Testwaarden')"
+			, StorageType = "gdalwrite.vect"
+			, Descr = "Hoeveel polders van het rekengebied op een testwaarde rekenen, per parameter met zijn waarde en zijn bron."
+			{
+				attribute<String> Parameternaam := union_data(., Testwaarde/name);
+				attribute<String> Waarde        :=
+					union_data(.
+						, string(/ModelParameters/Waterbom/Gebeurtenis/Neerslag) + ' mm'
+						, string(/ModelParameters/Waterbom/Gebeurtenis/Duur) + ' uur'
+						, string(/ModelParameters/Waterbom/Gebeurtenis/Tijdvenster) + ' uur'
+						, string(/ModelParameters/Waterbom/Gebeurtenis/Bodemberging) + ' mm'
+						, string(/ModelParameters/Waterbom/Systeem/Gemaalcapaciteit) + ' mm per dag'
+						, 'gelijk aan de gemaalcapaciteit'
+						, string(/ModelParameters/Waterbom/Systeem/MaxWaterstandBovenMaaiveld) + ' m'
+						, string(/ModelParameters/Waterbom/Systeem/MaxPeilstijging) + ' m'
+						, AsList(/ModelParameters/Waterbom/Systeem/BoezemSet/name + ' ' + string(/ModelParameters/Waterbom/Systeem/BoezemSet/AandeelAanvoer), ', ')
+						, string(/BaseData/Water/Waterbom/Uitgangspeil/Drooglegging_Gemiddeld) + ' m'
+					);
+				attribute<UInt32> AantalPolders := union_data(., AantalAlle, AantalAlle, AantalAlle, AantalAlle, AantalMetGemaal, AantalDoetMee, AantalDoetMee, AantalDoetMee, AantalAlle, AantalPeilAfgeleid);
+				attribute<String> Bron          :=
+					union_data(.
+						, PropValue(/ModelParameters/Waterbom/Gebeurtenis/Neerslag, 'Source')
+						, PropValue(/ModelParameters/Waterbom/Gebeurtenis/Duur, 'Source')
+						, PropValue(/ModelParameters/Waterbom/Gebeurtenis/Tijdvenster, 'Source')
+						, PropValue(/ModelParameters/Waterbom/Gebeurtenis/Bodemberging, 'Source')
+						, PropValue(/ModelParameters/Waterbom/Systeem/Gemaalcapaciteit, 'Source')
+						, Bron_Inlaat
+						, PropValue(/ModelParameters/Waterbom/Systeem/MaxWaterstandBovenMaaiveld, 'Source')
+						, PropValue(/ModelParameters/Waterbom/Systeem/MaxPeilstijging, 'Source')
+						, PropValue(/ModelParameters/Waterbom/Systeem/BoezemSet/AandeelAanvoer, 'Source')
+						, PropValue(/BaseData/Water/Waterbom/Uitgangspeil/Drooglegging_Gemiddeld, 'Source')
+					);
+			}
+		}
+
+		container Write_Basisjaar := = IsBasisjaar ? 'Write_Basisjaar_T()' : '/Templates/Leeg'
+		, Descr = "De schrijvers van de diepte, de reservering en de testwaarden van #957; leeg in een zichtjaar, dat ze via het Generate van het basisjaar laat schrijven.";
 	}
 }
