@@ -25,6 +25,7 @@ Template Zichtjaar_T
 	
 	parameter<String> Zichtjaar_name    := Time/Zichtjaar/name[id];
 	parameter<UInt16> Zichtjaar_jaartal := Time/Zichtjaar/YearRange_rel[id][UInt16], Descr = "Het zichtjaar als getal. Bewust niet Zichtjaar_getal genoemd: die naam is verderop in dit sjabloon al bezet door de waterbergingscontainer, en dat is een Float32.";
+	parameter<Float32> ClaimbestandDeel := min_elem(max_elem((Zichtjaar_jaartal[Float32] - /ModelParameters/Energiegewassen/ClaimBeginJaar[Float32]) / (/ModelParameters/Energiegewassen/ClaimDoelJaar[Float32] - /ModelParameters/Energiegewassen/ClaimBeginJaar[Float32]), 0f), 1f), Descr = "Hoe ver de claims van zon, wind en energiegewassen uit het claimbestand in dit zichtjaar op weg zijn van het bestaande vermogen naar de claim: lineair van 0 in ModelParameters/Energiegewassen/ClaimBeginJaar naar 1 in ClaimDoelJaar, en daarna 1.";
 	parameter<String> TIGRIS_Jaar_name  := 'Y' + string(Zichtjaar_jaartal >= ModelParameters/Advanced/FromWhichDoWeKeepTIGRISconstant ? ModelParameters/Advanced/FromWhichDoWeKeepTIGRISconstant : Zichtjaar_jaartal), Descr = "Uit welk TIGRIS-jaar dit zichtjaar zijn wonen- en werkenclaim haalt. Vanaf FromWhichDoWeKeepTIGRISconstant blijft de claim staan, dus 2070 tot en met 2120 lezen allemaal de map Y2060.
 				Dezelfde begrenzing als aan de schrijfkant in Classifications/Time/ModelJaar/TIGRIS_Jaar_value, zodat er geen kopie van de 2060-cijfers per later zichtjaar nodig is en de claimreeks niet stil kan
 				uiteenlopen met wat de begrenzing voorschrijft.";
@@ -195,6 +196,7 @@ Template Zichtjaar_T
 		{
 			attribute<rdc_meter> geometry          (poly) := =AllocRegio_path+'/geometry';
 			attribute<rdc_meter> geometry_buffered (poly) := dms_buffer_multi_polygon(geometry, float64(/ModelParameters/Advanced/Claimregio_Bufferstraal / 1[meter]), 4b);
+			attribute<Bool>      HeeftClaimregel          := = lowercase(AllocRegio_name) == lowercase('NL') ? 'const(TRUE, RegioUnit)' : 'pcount(rlookup(/SourceData/Energie/Energiegewassen/Claim/regio, RegioUnit/name)) > 0', Descr = "Geldt het claimbestand van de Universiteit Utrecht (SourceData/Energie/Energiegewassen/Claim) voor deze regio? De regels worden op regionaam gekoppeld: op NL gelden ze samen, op een andere indeling dan Energy_Regions geldt er geen en blijft de claim 0.";
 			attribute<.>         per_TigrisXLSrcRegio_direct (PrivData/Claims/WonenEnWerken/SrcRegio) := point_in_polygon(PrivData/Claims/WonenEnWerken/SrcRegio/centroid, geometry);
 			attribute<.>         per_TigrisXLSrcRegio (PrivData/Claims/WonenEnWerken/SrcRegio) := MakeDefined(per_TigrisXLSrcRegio_direct, point_in_polygon(PrivData/Claims/WonenEnWerken/SrcRegio/centroid, geometry_buffered))
 			,	IntegrityCheck = "all(IsDefined(this))"
@@ -427,10 +429,13 @@ Template Zichtjaar_T
 				attribute<MW> Evenredig (RegioUnitSub) := = '((Nationaal/DitScenario/Zichtjaar/OpLandOfBinnenwater[id])[MW] * const(1[float32] / #RegioUnitSub[float32], RegioUnitSub))[MW]';
 				attribute<MW> Ruimte    (RegioUnitSub) := = '((Nationaal/DitScenario/Zichtjaar/OpLandOfBinnenwater[id])[MW] * (NrBeschikbaar[float32] / NrBeschikbaar_Landelijk))[MW]';
 				attribute<MW> Vraag     (RegioUnitSub) := = '((Nationaal/DitScenario/Zichtjaar/OpLandOfBinnenwater[id])[MW] * (sum(/BaseData/StartState/VBOs_ModelJaar, RegioUnitSub/Per_AdminDomain)[float32] / sum(sum(/BaseData/StartState/VBOs_ModelJaar, RegioUnitSub/Per_AdminDomain)[float32])[float32]))[MW]';
-				attribute<MW> Claimbestand (RegioUnitSub) := = lowercase(AllocRegio_name) == lowercase('NL')
-				                                               ? 'const(sum(/SourceData/Energie/Energiegewassen/Claim/Wind), RegioUnitSub)'
-				                                               : 'sum(/SourceData/Energie/Energiegewassen/Claim/Wind, rlookup(/SourceData/Energie/Energiegewassen/Claim/regio, collect_by_cond(RegioUnitSub, RegioUnitSub_Condition, RegioUnit/name)))'
-				, Descr = "Het vermogen per energieregio uit het claimbestand van de Universiteit Utrecht, met de bestaande turbines erbij en in elk zichtjaar gelijk. De regels worden op regionaam gekoppeld: op NL is de claim de som van alle regels, op een andere indeling dan Energy_Regions blijft hij 0. In een provinciale run houdt een regio die maar voor een deel in de provincie ligt haar hele claim, zoals bij energiegewassen.";
+				attribute<MW> Claimbestand (RegioUnitSub) := collect_by_cond(RegioUnitSub, RegioUnitSub_Condition, RegioUnit/HeeftClaimregel) ? ClaimbestandDeel * Claimbestand_Doel + (1f - ClaimbestandDeel) * Bestaand : 0[MW]
+				, Descr = "Het vermogen per energieregio op weg van het bestaande vermogen naar de claim uit het claimbestand (ClaimbestandDeel). Ligt de claim onder het bestaande vermogen, dan daalt dit getal, maar de allocatie haalt geen turbines weg: er komt in die regio dan niets bij.";
+				attribute<MW> Claimbestand_Doel (RegioUnitSub) := = lowercase(AllocRegio_name) == lowercase('NL')
+				                                                    ? 'const(sum(/SourceData/Energie/Energiegewassen/Claim/Wind), RegioUnitSub)'
+				                                                    : 'sum(/SourceData/Energie/Energiegewassen/Claim/Wind, rlookup(/SourceData/Energie/Energiegewassen/Claim/regio, collect_by_cond(RegioUnitSub, RegioUnitSub_Condition, RegioUnit/name)))'
+				, Descr = "Het vermogen per energieregio uit het claimbestand van de Universiteit Utrecht, met de bestaande turbines erbij, voor ModelParameters/Energiegewassen/ClaimDoelJaar. Op NL is het de som van alle regels, op een andere indeling dan Energy_Regions blijft het 0. In een provinciale run houdt een regio die maar voor een deel in de provincie ligt haar hele claim, zoals bij energiegewassen.";
+				attribute<MW> Bestaand  (RegioUnitSub) := sum(/BaseData/StartState/StateBasisjaar/Src/Wind/Totaal, RegioUnitSub/Per_AdminDomain) + collect_by_cond(RegioUnitSub, RegioUnitSub_Condition, BestaandBuitenStand), Descr = "Het vermogen van de bestaande turbines in de regio en binnen het studiegebied: de stand van het basisjaar plus BestaandBuitenStand, want het claimbestand telt die turbines ook mee.";
 				
 				attribute<UInt32>  NrBeschikbaar                  (RegioUnitSub) := = 'sum_uint32(ThisVariant/Zeef/'+Zichtjaar_name+'/SectorxSubsectoren/Wind/Totaal/IsBeschikbaar, RegioUnitSub/Per_CompactedAdminDomain)', Descr = "Het aantal cellen in de regio dat voor wind beschikbaar is: de teller van de verdeling Ruimte.";
 				parameter<UInt32>  NrBeschikbaar_Studiegebied                    := sum(NrBeschikbaar), Descr = "Het aantal cellen dat voor wind beschikbaar is in alle regio's samen, dus binnen het studiegebied. In een landelijke run is dit de waarde die ModelParameters/Wind/LandelijkBeschikbaar nodig heeft (#948).";
@@ -472,7 +477,7 @@ Template Zichtjaar_T
 			, Descr = "De landelijke meting voor deze variant, indeling en dit zichtjaar uit ModelParameters/Wind/LandelijkeVerrekening, gelezen in een run die niet heel Nederland beslaat. Ontbreekt hij of is hij nog niet gemeten, dan faalt de IntegrityCheck.";
 			parameter<Float32> Verrekening                  := = lowercase(Variant) == lowercase('Claimbestand') ? '0f' : lowercase(/ModelParameters/StudyArea) == lowercase('Nederland') ? 'Verrekening_Studiegebied' : 'Verrekening_LandelijkeMeting', Descr = "Het deel dat van elke positieve claim af gaat, zodat het tekort van de regio's onder 0 landelijk verrekend wordt: in een landelijke run uit de regio's zelf, in een andere run uit de landelijke meting. Met Claimbestand is het 0, want dan is de claim per regio het doel en geen verdeling van een landelijk vermogen.";
 
-			attribute<MW>     Totaal                 (RegioUnit) := max_elem(Totaal_VoorVerrekening, 0[MW]) * max_elem(1f - Verrekening, 0f), Descr = "De windclaim per regio: Totaal_VoorVerrekening begrensd op 0, min het deel Verrekening ervan. Zo komen de claims samen met het vermogen buiten de stand op het nationale vermogen uit VariantK, ook als een regio meer vermogen buiten de stand heeft dan zijn aandeel. In een provinciale run is de noemer van Ruimte landelijk (#948). Met Claimbestand komt elke regio samen met zijn vermogen buiten de stand op de claim uit het bestand, tenzij dat vermogen groter is dan de claim.";
+			attribute<MW>     Totaal                 (RegioUnit) := max_elem(Totaal_VoorVerrekening, 0[MW]) * max_elem(1f - Verrekening, 0f), Descr = "De windclaim per regio: Totaal_VoorVerrekening begrensd op 0, min het deel Verrekening ervan. Zo komen de claims samen met het vermogen buiten de stand op het nationale vermogen uit VariantK, ook als een regio meer vermogen buiten de stand heeft dan zijn aandeel. In een provinciale run is de noemer van Ruimte landelijk (#948). Met Claimbestand komt elke regio samen met zijn vermogen buiten de stand op Regionaal/Claimbestand, tenzij dat vermogen groter is dan de claim.";
 		}
 		container             Wind                            := = /ModelParameters/SectorAllocRegio/Uq_Sectors/HasWindSector ? 'Wind_T()' : '/Templates/Leeg', Descr = "De windclaim, zie Wind_T. Leeg zonder windsector (pbl-nl/model-RSopen#53).";
 		
@@ -510,10 +515,8 @@ Template Zichtjaar_T
 				attribute<MW> Ruimte    (RegioUnitSub) := = '(VermogenVoorOpwek * (Subsectoren/NrBeschikbaar[float32] / NrBeschikbaar_Landelijk))[MW]';
 																attribute<MW> Vraag     (RegioUnitSub) := = '(VermogenVoorOpwek * (sum(/BaseData/StartState/VBOs_ModelJaar, RegioUnitSub/per_AdminDomain)[float32]
 																                                          / sum(sum(/BaseData/StartState/VBOs_ModelJaar, RegioUnitSub/per_AdminDomain)[float32])[float32]))[MW]';
-				attribute<MW> Claimbestand (RegioUnitSub) := = lowercase(AllocRegio_name) == lowercase('NL')
-				                                               ? 'const('+asList('sum(/SourceData/Energie/Energiegewassen/Claim/Zon_'+/Classifications/Actor/ZonKlasses/name+')', ' + ')+', RegioUnitSub)'
-				                                               : asList('sum(/SourceData/Energie/Energiegewassen/Claim/Zon_'+/Classifications/Actor/ZonKlasses/name+', rlookup(/SourceData/Energie/Energiegewassen/Claim/regio, collect_by_cond(RegioUnitSub, RegioUnitSub_Condition, RegioUnit/name)))', ' + ')
-				, Descr = "Het vermogen per energieregio uit het claimbestand van de Universiteit Utrecht, de subsectoren samen, met de bestaande parken erbij en in elk zichtjaar gelijk; zie Claimbestand in Wind_T/Regionaal voor NL, andere indelingen en een provinciale run.";
+				attribute<MW> Claimbestand (RegioUnitSub) := = 'collect_by_cond(RegioUnitSub, RegioUnitSub_Condition, '+asList('Subsectoren/Claim/'+/Classifications/Actor/ZonKlasses/name, ' + ')+')'
+				, Descr = "De claim per energieregio uit het claimbestand van de Universiteit Utrecht, de subsectoren samen, zoals Subsectoren/Claim hem per subsector rekent.";
 				
 				parameter<UInt32>  NrBeschikbaar_Studiegebied     := sum(Subsectoren/NrBeschikbaar), Descr = "Het aantal cellen dat voor zon beschikbaar is in alle regio's samen, dus binnen het studiegebied. In een landelijke run is dit de waarde die ModelParameters/Zon/LandelijkBeschikbaar nodig heeft (#948).";
 				parameter<UInt32>  NrBeschikbaar_LandelijkeMeting := /ModelParameters/Zon/LandelijkBeschikbaar/NrBeschikbaar[rlookup(lowercase(Variant_name + '_' + AllocRegio_name + '_' + Zichtjaar_name), lowercase(/ModelParameters/Zon/LandelijkBeschikbaar/name))]
@@ -544,9 +547,10 @@ Template Zichtjaar_T
 					, lowercase(Variant) != lowercase('Claimbestand')
 						? 'Totaal >= Bestaand_Totaal ? Bestaand/'+/Classifications/Actor/ZonKlasses/name+' + Groei * (Ruimte_Totaal > 0f ? Ruimte/'+/Classifications/Actor/ZonKlasses/name+' / Ruimte_Totaal : 1f / float32(#/Classifications/Actor/ZonKlasses)) : Totaal * Bestaand/'+/Classifications/Actor/ZonKlasses/name+' / Bestaand_Totaal'
 						: lowercase(AllocRegio_name) == lowercase('NL')
-							? 'const(sum(/SourceData/Energie/Energiegewassen/Claim/Zon_'+/Classifications/Actor/ZonKlasses/name+'), RegioUnit)'
-							: 'sum(/SourceData/Energie/Energiegewassen/Claim/Zon_'+/Classifications/Actor/ZonKlasses/name+', rlookup(/SourceData/Energie/Energiegewassen/Claim/regio, RegioUnit/name))'
-					, RegioUnit, MW), Descr = "De claim per subsector. Zonder beschikbare grond in de regio gaat de groei in gelijke delen naar de subsectoren. Met Claimbestand komt hij per subsector uit het bestand.";
+							? 'const(ClaimbestandDeel * sum(/SourceData/Energie/Energiegewassen/Claim/Zon_'+/Classifications/Actor/ZonKlasses/name+'), RegioUnit) + (1f - ClaimbestandDeel) * Bestaand/'+/Classifications/Actor/ZonKlasses/name
+							: 'RegioUnit/HeeftClaimregel ? ClaimbestandDeel * sum(/SourceData/Energie/Energiegewassen/Claim/Zon_'+/Classifications/Actor/ZonKlasses/name+', rlookup(/SourceData/Energie/Energiegewassen/Claim/regio, RegioUnit/name)) + (1f - ClaimbestandDeel) * Bestaand/'+/Classifications/Actor/ZonKlasses/name+' : 0[MW]'
+					, RegioUnit, MW), Descr = "De claim per subsector. Zonder beschikbare grond in de regio gaat de groei in gelijke delen naar de subsectoren. Met Claimbestand is hij per subsector op weg van de bestaande parken naar de claim uit het bestand (ClaimbestandDeel); ligt die claim onder de bestaande parken, dan daalt dit getal, maar de allocatie haalt geen parken weg.
+						Op NL gelden alle regels samen, op een andere indeling dan Energy_Regions is de claim 0. In een provinciale run houdt een regio die maar voor een deel in de provincie ligt de hele claim uit het bestand, terwijl alleen de parken binnen het studiegebied als bestaand tellen.";
 			}
 			attribute<MW>     Landbouwgrond          (RegioUnit) := Subsectoren/Claim/Landbouwgrond, Descr = "De claim van zonnevelden op landbouwgrond (#942), zie Subsectoren. Dezelfde namen als Classifications/Actor/ZonKlasses.";
 			attribute<MW>     OverigeGrond           (RegioUnit) := Subsectoren/Claim/OverigeGrond, Descr = "De claim van zonnevelden op overige grond (#942), zie Subsectoren.";
@@ -554,12 +558,12 @@ Template Zichtjaar_T
 		container             Zon                             := = /ModelParameters/SectorAllocRegio/Uq_Sectors/HasZonSector ? 'Zon_T()' : '/Templates/Leeg', Descr = "De claim zonnevelden, zie Zon_T. Leeg zonder zonsector (pbl-nl/model-RSopen#53).";
 
 		Template Energiegewassen_T
-		: Descr = "De claim energiegewassen per regio en gewas in ha (#945): het totale oppervlak van het gewas in de regio, uit het bestand van de Universiteit Utrecht (SourceData/Energie/Energiegewassen/Claim). Het bestand heeft geen jaar, dus de claim is in elk zichtjaar dezelfde.
-					Een regio zonder regel heeft geen claim. Zonder claimbestand is de claim overal 0 en slaat de allocatie de sector over (Templates/Allocatie/SectorAllocRegio_T/SlaatLegeClaimDezeOver)."
+		: Descr = "De claim energiegewassen per regio en gewas in ha (#945): het totale oppervlak van het gewas in de regio, uit het bestand van de Universiteit Utrecht (SourceData/Energie/Energiegewassen/Claim). Het bestand geldt voor ModelParameters/Energiegewassen/ClaimDoelJaar; in de zichtjaren ervoor is de claim het deel ClaimbestandDeel ervan, want er is geen bestaande teelt.
+					Een indeling zonder regels heeft geen claim. Zonder claimbestand is de claim overal 0 en slaat de allocatie de sector over (Templates/Allocatie/SectorAllocRegio_T/SlaatLegeClaimDezeOver)."
 		{
 			container Claim := for_each_nedv(/Classifications/Actor/EnergiegewassenKlasses/name
 				, /ModelParameters/Energiegewassen/HeeftClaim
-					? 'MakeDefined(sum(/SourceData/Energie/Energiegewassen/Claim/'+/Classifications/Actor/EnergiegewassenKlasses/name+', rlookup(/SourceData/Energie/Energiegewassen/Claim/regio, RegioUnit/name)), 0[Ha])'
+					? 'ClaimbestandDeel * MakeDefined(sum(/SourceData/Energie/Energiegewassen/Claim/'+/Classifications/Actor/EnergiegewassenKlasses/name+', rlookup(/SourceData/Energie/Energiegewassen/Claim/regio, RegioUnit/name)), 0[Ha])'
 					: 'const(0[Ha], RegioUnit)'
 				, RegioUnit, Ha), Descr = "De claim per gewas; de regels worden op regionaam aan de regio gekoppeld, dus op een andere indeling dan Energy_Regions blijft hij 0.";
 
