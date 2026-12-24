@@ -175,6 +175,34 @@ container Water
 			attribute<Bool>  IsPeilAfgeleid (Polder) := !IsDefined(Peil_Peilvakken), Descr = "Is het uitgangspeil afgeleid uit het maaiveld, omdat de polder geen peilvak met een peil heeft?";
 		}
 
+		container Gemalen
+		: Descr = "De capaciteit waarmee elke polder naar de boezem kan malen (#953): de som van de maximale capaciteit van zijn gemalen uit de gemalenkaart van de waterschappen, over het oppervlak van de polder. Geeft de kaart geen bruikbare waarde, dan geldt ModelParameters/Waterbom/Systeem/Gemaalcapaciteit."
+		{
+			unit<UInt32>    Gemaal := /SourceData/Water/Polders/Gemaal;
+			attribute<Bool> IsAfvoergemaal (Gemaal) := /Classifications/Waterbom/GemaalFunctie/VoertAf[Gemaal/Functie_rel] && IsDefined(Gemaal/Capaciteit) && !Gemaal/IsVervallen && !IsDefined(regex_search(lowercase(MakeDefined(Gemaal/naam, '')), /ModelParameters/Waterbom/Systeem/Gemaal_GeenPoldergemaal)), Descr = "Maalt het gemaal water uit een polder op de boezem, volgens zijn functie en zijn naam, en is zijn capaciteit bekend?";
+
+			unit<UInt32> Afvoergemaal := select_with_org_rel(IsAfvoergemaal)
+			, Descr = "De gemalen die water afvoeren, met de polder waar ze bij horen: de polder waar het gemaal in staat, of de dichtstbijzijnde als het net buiten de polders staat."
+			{
+				attribute<rdc_meter> geometry         := Gemaal/geometry[org_rel];
+				attribute<m3_min>    Capaciteit       := Gemaal/Capaciteit[org_rel];
+				container            Rand             := connect_info(Polder/geometry, geometry), Descr = "Voor elk gemaal het dichtstbijzijnde punt op de rand van een polder.";
+				attribute<meter>     AfstandRand      := value(Rand/dist, meter);
+				attribute<Polder>    PolderBinnen_rel := point_in_polygon(geometry, Polder/geometry), Descr = "De polder waar het gemaal in staat.";
+				attribute<Polder>    Polder_rel       :=
+					IsDefined(PolderBinnen_rel)
+						? (AfstandRand <= /ModelParameters/Waterbom/Systeem/Gemaal_AfstandBinnen ? PolderBinnen_rel : (0 / 0)[Polder])
+						: (AfstandRand <= /ModelParameters/Waterbom/Systeem/Gemaal_AfstandBuiten ? value(Rand/ArcID, Polder) : (0 / 0)[Polder])
+					, Descr = "De polder die het gemaal bemaalt; leeg als het te ver van de rand van een polder staat.";
+			}
+
+			attribute<UInt32> Aantal             (Polder) := sum(uint32(IsDefined(Afvoergemaal/Polder_rel)), Afvoergemaal/Polder_rel), Descr = "Het aantal gemalen met een capaciteit dat bij de polder hoort.";
+			attribute<m3_min> Capaciteit_Gemalen (Polder) := sum(Afvoergemaal/Capaciteit, Afvoergemaal/Polder_rel);
+			attribute<mm_dag> Capaciteit_Bron    (Polder) := Polder/Oppervlak_Raster > 0[ha] ? convert(Capaciteit_Gemalen / convert(Polder/Oppervlak_Raster, meter2), mm_dag) : (0f / 0f)[mm_dag], Descr = "De capaciteit van de gemalen als afvoer per dag over het polderoppervlak; nul als er geen gemaal bij de polder hoort.";
+			attribute<Bool>   IsUitBron          (Polder) := Capaciteit_Bron >= /ModelParameters/Waterbom/Systeem/Gemaalcapaciteit_Min && Capaciteit_Bron <= /ModelParameters/Waterbom/Systeem/Gemaalcapaciteit_Max, Descr = "Is de capaciteit uit de gemalenkaart bruikbaar? Daarbuiten mist er waarschijnlijk een gemaal of bemaalt het gemaal meer dan de polder.";
+			attribute<mm_dag> Capaciteit         (Polder) := IsUitBron ? Capaciteit_Bron : /ModelParameters/Waterbom/Systeem/Gemaalcapaciteit, Descr = "De gemaalcapaciteit waarmee de balans rekent; een vlak dat vrij afwatert, gebruikt hem niet.";
+		}
+
 		unit<UInt64> Cel := select_with_org_rel(IsDefined(Polder_rel) ? IsDefined(Uitgangspeil/Uitgangspeil[Polder_rel]) : FALSE)
 		, Descr = "De cellen van 25 m in een polder van het rekengebied met een uitgangspeil, waarover de waterstand bij een volume rekent (#952). Elke cel heeft een waterdeel en een landdeel (Deel)."
 		{
