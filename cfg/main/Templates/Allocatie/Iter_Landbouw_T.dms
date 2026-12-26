@@ -94,9 +94,14 @@ Template Iter_Landbouw_T
 		attribute<Bool>       MagLandbouwWorden  (CompactedAdminDomain) :=
 			collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, WasLandbouwInBasisjaar)
 		, Descr = "Mag de landbouwallocatie deze cel aanraken? Alleen op grond die in het basisjaar al landbouw was: landbouw komt er niet bij maar verliest alleen aan stedelijke functies en natuur. Binnen dat
-					areaal blijft alles kunnen, want de bovengrens per klasse ligt op of boven honderd procent van het basisjaar en de restcategorie NonLandbouw kan een cel vrijgeven. Zonder deze toets is het
+					areaal kan verder alles, behalve op NatuurgraslandBlijft hieronder, want de bovengrens per klasse ligt op of boven honderd procent van het basisjaar en de restcategorie NonLandbouw kan een cel vrijgeven. Zonder deze toets is het
 					landbouwareaal alleen begrensd door de som van de bovengrenzen per klasse en kan landbouw uitbreiden op cellen die geen andere sector opeist. De toets geldt ook voor NonLandbouw: buiten het
 					landbouwareaal raakt deze allocatie niets aan. Een besluit en geen schakelaar (#605); de versmalde evident-benut-lijst in VariantParameters/EvidentBenut/Landbouw leunt erop.";
+
+		attribute<Bool>       NatuurgraslandBlijft (CompactedAdminDomain) :=
+			HuidigeKlasse_Basisjaar == /Classifications/Actor/LandbouwKlasses/V/GG_vee_extensief
+				&& collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, /BaseData/Grondgebruik/Natuur/Bron/Zand_Allocatiebasis/IsNNN_AD)
+		, Descr = "Natuurlijk beheerd grasland dat in het basisjaar in het Natuurnetwerk Nederland ligt. Daar kan alleen gg_vee_extensief landen, want die grond is voor natuur bestemd en een ander gewas ligt er niet voor de hand (#821). Wonen, werken en alles wat de variant oplegt, ook natte teelt, mogen de cel wel nemen, en NonLandbouw kan hem vrijgeven.";
 
 		attribute<Float32>    Stand_Landbouw_max (CompactedAdminDomain) :=
 			='max_elem('+asItemList('MakeDefined(float32(StateVoorAllocatie/Landbouw/'+/Classifications/Actor/LandbouwKlasses/Actief/name+'), 0f)')+')'
@@ -139,6 +144,7 @@ Template Iter_Landbouw_T
 				Subsector/name
 				, 'Subsectoren/'+Subsector/name+'/CompactedAdminDomain/Beschikbaar 
 					&& MagLandbouwWorden
+					'+(IsDefined(Subsector/LandbouwK_rel) && Subsector/LandbouwK_rel != /Classifications/Actor/LandbouwKlasses/V/GG_vee_extensief ? '&& !NatuurgraslandBlijft' : '')+'
 					&& collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, ExogeenOpleggen/Beschikbaar) 
 						? '+(IsDefined(Subsector/LandbouwK_rel)
 							? 'value(value(collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, ThisVariantData/Suitability/'+Context/ThisZichtjaar_name+'/Landbouw/per_LandbouwKlasse/'+Subsector/name+'/Economic_performance/Net_revenues_Boer) * ThisVariantData/Suitability/'+Context/ThisZichtjaar_name+'/Landbouw/per_LandbouwKlasse/'+Subsector/name+'/Kapitalisatie/factor - Conversiekosten/'+Subsector/name+', Float32) * 100f, int32)'
@@ -188,11 +194,12 @@ Template Iter_Landbouw_T
 			container Restclaim
 			: Descr = "De landbouwclaim beweegt mee met de ruimte die er in deze variant en dit zichtjaar nog voor landbouw is. Landbouw als geheel is een restclaim: elke gridcel moet in 2120 gevuld zijn, en de
 						LGN-stand van het basisjaar is de gewasverdeling waarop wordt teruggevallen zolang een regio geen gebiedspecifieke opgave levert (antwoord van Deltares in #780). De claim uit
-						ModelParameters/Landbouw/claims_conservatief geeft die verdeling; deze container schaalt het totaal naar wat er over is en laat de onderlinge verhouding staan. Zonder deze schaling loopt een
-						variant die veel landbouwgrond een andere bestemming geeft vast op de IntegrityCheck van discrete_alloc_sp, want de allocator rekent per allocatieregio en landelijk optellen verbergt een
-						regionaal tekort. De toets is noodzakelijk en niet voldoende: dat elke klasse en alle klassen samen hun ondergrenzen kwijt kunnen betekent niet dat er een toewijzing bestaat die aan beide
-						voldoet (de voorwaarde van Hall); daarvoor staat ModelParameters/Landbouw/Krimpmarge op de ondergrens, en daarom staat die niet op 1. De bovengrens draagt de marge niet (#821)."
+						ModelParameters/Landbouw/claims_conservatief geeft die verdeling. Elke klasse verliest daarvan het deel van haar eigen basisjaarareaal dat niet meer beschikbaar is, zodat een klasse die weinig
+						grond kwijtraakt niet hoeft te wijken voor een klasse die veel verliest (#821); past het totaal dan nog niet, dan schaalt alles evenredig mee. Zonder deze schaling loopt een variant die veel
+						landbouwgrond een andere bestemming geeft vast op de IntegrityCheck van discrete_alloc_sp, want de allocator rekent per allocatieregio."
 			{
+				attribute<Bool>    NietOpgelegd            (CompactedAdminDomain) := collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, ExogeenOpleggen/Beschikbaar);
+
 				attribute<Bool>    HeeftRuimteVoorLandbouw (CompactedAdminDomain) :=
 					='('+AsList('IsDefined(Suitabilities/'+/Classifications/Actor/LandbouwKlasses/Actief/name+')', ' || ')+')'
 				, Descr = "Mag hier minstens een van de vijftien landbouwklassen landen? De restcategorie NonLandbouw telt met opzet niet mee: die is ruimer beschikbaar en heeft geen ondergrens, dus meetellen zou de ruimte kunstmatig groot maken.";
@@ -209,61 +216,80 @@ Template Iter_Landbouw_T
 						, Ha
 					), Descr = "Hetzelfde per klasse, want elke klasse heeft haar eigen beschikbaarheid.";
 
-				attribute<Ha>      Gevraagd_Totaal (AllocRegio) :=
-					='add('+AsItemList('Gevraagd_Min/'+/Classifications/Actor/LandbouwKlasses/Actief/name)+')'
-				, Descr = "De ondergrenzen van de vijftien landbouwklassen samen. NonLandbouw telt niet mee, want die heeft geen ondergrens en vult juist de rest.";
+				container          Basisjaar                    :=
+					for_each_nedv(
+						  Subsector/name
+						, IsDefined(Subsector/LandbouwK_rel)   // NIET '!= null' schrijven: een vergelijking met null geeft altijd FALSE, ook !=
+							? 'sum(NietOpgelegd && HuidigeKlasse_Basisjaar == /Classifications/Actor/LandbouwKlasses/V/'+Subsector/name+' ? CompactedAdminDomain/NrHaPerCell : 0[Ha], AllocRegio/Per_CompactedAdminDomain)'
+							: 'const(0[Ha], AllocRegio, Ha)'
+						, AllocRegio
+						, Ha
+					), Descr = "Het basisjaarareaal per klasse, zonder de cellen waar de variant iets oplegt; die zijn ook al van de claim afgetrokken.";
 
-				attribute<Float32> Krimp_Totaal    (AllocRegio) :=
-					Gevraagd_Totaal > Ruimte_Totaal
-						? (Ruimte_Totaal * Krimpmarge) / Gevraagd_Totaal
-						: 1f
-				, Descr = "Past de som van de ondergrenzen nog in de regio? Zo ja, dan verandert er niets en is deze factor 1. Zo nee, dan schaalt hij alle ondergrenzen samen terug tot ze passen. De factor is nooit groter dan 1: landbouw komt er niet bij, zie MagLandbouwWorden hierboven.";
+				container          BasisjaarBeschikbaar         :=
+					for_each_nedv(
+						  Subsector/name
+						, IsDefined(Subsector/LandbouwK_rel)
+							? 'sum(NietOpgelegd && HuidigeKlasse_Basisjaar == /Classifications/Actor/LandbouwKlasses/V/'+Subsector/name+' && IsDefined(Suitabilities/'+Subsector/name+') ? CompactedAdminDomain/NrHaPerCell : 0[Ha], AllocRegio/Per_CompactedAdminDomain)'
+							: 'const(0[Ha], AllocRegio, Ha)'
+						, AllocRegio
+						, Ha
+					), Descr = "Het deel van Basisjaar waar de klasse in dit zichtjaar nog terechtkan. De klasse van het basisjaar en niet die van het vorige zichtjaar, want de claim is ook een deel van het basisjaarareaal.";
 
 				container          Krimp_Klasse                 :=
 					for_each_nedv(
 						  Subsector/name
 						, IsDefined(Subsector/LandbouwK_rel)
-							? 'Gevraagd_Min/'+Subsector/name+' > Ruimte/'+Subsector/name+' ? (Ruimte/'+Subsector/name+' * Krimpmarge) / Gevraagd_Min/'+Subsector/name+' : 1f'
+							? 'min_elem(Basisjaar/'+Subsector/name+' > 0[Ha] ? BasisjaarBeschikbaar/'+Subsector/name+' / Basisjaar/'+Subsector/name+' : 1f, Gevraagd_Min/'+Subsector/name+' > Ruimte/'+Subsector/name+' ? Ruimte/'+Subsector/name+' / Gevraagd_Min/'+Subsector/name+' : 1f)'
 							: 'const(1f, AllocRegio, Float32)'
 						, AllocRegio
 						, Float32
-					), Descr = "Idem per klasse. In de praktijk staat dit vrijwel altijd op 1, want de landbouwzeef verschilt nauwelijks per klasse en de ondergrens van een enkele klasse is klein tegenover de ruimte in de hele regio. De regel staat er voor het geval een klasse wel een eigen beperking krijgt.";
+					), Descr = "Welk deel van haar claim een klasse houdt: het deel van haar basisjaarareaal dat nog beschikbaar is, en nooit meer dan er voor haar aan ruimte is. Een klasse zonder basisjaarareaal houdt haar hele claim.";
+
+				attribute<Ha>      Gevraagd_Totaal (AllocRegio) :=
+					='add('+AsItemList('Gevraagd_Min/'+/Classifications/Actor/LandbouwKlasses/Actief/name+' * Krimp_Klasse/'+/Classifications/Actor/LandbouwKlasses/Actief/name)+')'
+				, Descr = "De ondergrenzen van de vijftien landbouwklassen samen, na Krimp_Klasse. NonLandbouw telt niet mee, want die heeft geen ondergrens en vult juist de rest.";
+
+				attribute<Float32> Krimp_Totaal    (AllocRegio) :=
+					Gevraagd_Totaal > Ruimte_Totaal * 1.000001f
+						? Ruimte_Totaal / Gevraagd_Totaal
+						: 1f
+				, Descr = "Past de som van de ondergrenzen dan in de regio? Zo ja, dan is deze factor 1. Zo nee, dan schaalt hij alle klassen samen terug tot ze passen. Een miljoenste te veel is afronding en telt als passend: bij een claim zonder bandbreedte is de som van de ondergrenzen gelijk aan de ruimte. De factor is nooit groter dan 1: landbouw komt er niet bij, zie MagLandbouwWorden hierboven.";
 
 				container          Krimpfactor                  :=
 					for_each_nedv(
 						  Subsector/name
-						, IsDefined(Subsector/LandbouwK_rel)   // NIET '!= null' schrijven: een vergelijking met null geeft altijd FALSE, ook !=
-							? 'min_elem(Krimp_Totaal, Krimp_Klasse/'+Subsector/name+')'
+						, IsDefined(Subsector/LandbouwK_rel)
+							? 'Krimp_Totaal * Krimp_Klasse/'+Subsector/name
 							: 'const(1f, AllocRegio, Float32)'
 						, AllocRegio
 						, Float32
-					), Descr = "De factor van deze klasse, de strengste van de twee toetsen hierboven. De ondergrens draagt hem geheel, de bovengrens zonder de Krimpmarge (#821). NonLandbouw houdt 1, want die restcategorie moet juist kunnen opvangen wat de landbouwklassen laten liggen.";
+					), Descr = "De factor van deze klasse, de twee hierboven samen. NonLandbouw houdt 1, want die restcategorie moet juist kunnen opvangen wat de landbouwklassen laten liggen.";
 
-				parameter<Float32> Krimpmarge                   := /ModelParameters/Landbouw/Krimpmarge;
-
-				parameter<Float32> Krimp_Minimum                := min(Krimp_Totaal), Descr = "De sterkst geknepen regio, als kengetal. Staat dit op 1, dan paste de claim overal en heeft deze container niets gedaan.";
+				parameter<Float32> Krimp_Minimum                := min(Krimp_Totaal), Descr = "De sterkst geknepen regio, als kengetal. Staat dit op 1, dan pasten de klassen samen overal nadat elke klasse haar eigen verlies had genomen.";
 			}
 
 			container         MaxClaims         :=
 				for_each_nedv(
 					  Subsector/name
-					, 'Gevraagd_Max/'+Subsector/name+' > 0[Ha] ? uint32(Gevraagd_Max/'+Subsector/name+' / AdminDomain/NrHaPerCell * min_elem('+ToegepasteFactor+'/'+Subsector/name+' / Restclaim/Krimpmarge, 1f)) + 1u : 0u'
+					, 'Gevraagd_Max/'+Subsector/name+' > 0[Ha] ? uint32(Gevraagd_Max/'+Subsector/name+' / AdminDomain/NrHaPerCell * '+ToegepasteFactor+'/'+Subsector/name+') + 1u : 0u'
 					, AllocRegio
 					, uint32
-				), Descr = "MaxClaims per subsector per allocatieregio, in cellen: het maximum areaal dat in de allocatieregio geclaimd kan worden, een harde grens. De krimpfactor geldt ook hier, zonder de
-							Krimpmarge: in een krappe regio mag elke klasse haar volle evenredige deel van de ruimte vullen, zodat de verhouding tussen de gewassen blijft staan. Een cel extra vangt het afkappen naar
-							hele cellen op, en een klasse zonder claim houdt nul (#821).";
+				), Descr = "MaxClaims per subsector per allocatieregio, in cellen: het maximum areaal dat in de allocatieregio geclaimd kan worden, een harde grens. De krimpfactor geldt ook hier:
+							elke klasse mag alles vullen wat er van haar claim over is. Een cel extra vangt het afkappen naar hele cellen op, en een klasse zonder claim houdt nul (#821).";
 
 			container         MinClaims         :=
 				for_each_nedv(
 					  Subsector/name
-					, 'uint32(Gevraagd_Min/'+Subsector/name+' / AdminDomain/NrHaPerCell * '+ToegepasteFactor+'/'+Subsector/name+')'
+					, 'uint32(Gevraagd_Min/'+Subsector/name+' / AdminDomain/NrHaPerCell * '+ToegepasteFactor+'/'+Subsector/name+' * 0.999999f)'
 					, AllocRegio
 					, uint32
-				), Descr = "MinClaims per subsector per allocatieregio, in cellen. Dit is het minimum areaal dat in de allocatieregio geclaimd moet worden. Er kan dus meer worden geclaimd, maar nooit minder. Dit is een harde grens.";
+				), Descr = "MinClaims per subsector per allocatieregio, in cellen. Dit is het minimum areaal dat in de allocatieregio geclaimd moet worden. Er kan dus meer worden geclaimd, maar nooit minder. Dit is een harde grens. Zolang de
+							ondergrens van een klasse niet boven haar niet opgelegde basisjaarareaal ligt, bestaat er een verdeling die eraan voldoet: de kaart van het basisjaar, voor zover die grond nog beschikbaar
+							is, want daarop houdt elke klasse precies het deel dat Krimp_Klasse haar laat. De miljoenste eraf houdt een afronding van float32 onder dat aantal cellen (#821).";
 
 			parameter<String> ToegepasteFactor  := 'Restclaim/Krimpfactor', Descr = "Welke factor de claims dragen: de krimpfactor, zodat de landbouwclaim meebeweegt met de ruimte die er in deze variant nog voor is (#780). Zonder die factor is de claim een bandbreedte rond
-						het basisjaar die zich niets aantrekt van de ruimte, en haalt een variant die veel landbouwgrond herbestemt de allocatie niet. De bovengrens neemt er de Krimpmarge weer uit (#821).";
+						het basisjaar die zich niets aantrekt van de ruimte, en haalt een variant die veel landbouwgrond herbestemt de allocatie niet.";
 		}
 		
 		parameter<Int32>      threshold                                 := -999999i, Descr = "Threshold voor suitability maps in discr_alloc. Omdat de suitability maps met 100 vermenigvuldigd zijn, is deze threshold ook met 100 vermenigvuldigd. Dus een threshold van 50 betekent dat alleen cells met een suitability van 0.50 of hoger in aanmerking komen voor allocatie. Een threshold van -999999 betekent dat alle cells in aanmerking komen.";
