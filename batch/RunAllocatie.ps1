@@ -375,6 +375,10 @@ function Test-Invoer {
     $eisen += ,@("BaseData\Vastgoed\BAG_$(Get-BagDatum)_History\WP5\*.mmd", 'WP5-pandtypering',            '/WriteBasedata/Generate_Run1')
     $eisen += ,@('BaseData\Grondgebruik\BBG\BBG*_25m_Modus_*.tif',      'BBG-vergridding',             '/WriteBasedata/Generate_Run2')
     $eisen += ,@('BaseData\Vastgoed\Verwervingskosten_Woningen_*.tif',  'verwervingskosten',           '/WriteBasedata/Generate_Run3')
+    if (Test-SectorActief 'Landbouw') {
+        # De geschiktheid van aardappelen leest de bouwplanaandelen (#790); het zijbestand zegt dat de telling af is.
+        $eisen += ,@('BaseData\Landbouw\BRP_AreaalPerBodemtak_*.mmd.params.txt', 'bouwplanaandelen aardappelen', '/WriteBasedata/Generate_Run2')
+    }
     # NBP en MNP alleen wanneer iets ze leest, dezelfde voorwaarden als Impl/MakeNBP en Impl/MakeMNP in
     # WriteBasedata.dms; die kijken naar alle varianten, deze toets naar de varianten van deze run.
     $bron  = Get-BeheertypeBron
