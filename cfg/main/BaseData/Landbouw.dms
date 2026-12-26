@@ -71,6 +71,57 @@ container Landbouw : using = "Classifications/Landbouw"
 						de toets daarom alleen dat er iets gerasterd is en niet meer dan de vectorkant, wat de grove faalvormen vangt.";
 
 		}
+
+		container AreaalPerBodemtak
+		: Descr = "Het aantal cellen van 25 meter per aardappelteelt en bodemtak over heel Nederland, uit de BRP van BRP_Year en de HELP-bodemkaart, en daaruit het bouwplanaandeel van elke teelt per bodemtak (#790). Ook bij een kleiner studiegebied landelijk, zodat de aandelen niet van het studiegebied afhangen."
+		{
+			unit<UInt8> CodeXTak := combine_uint8(BouwplanCode, /Classifications/Landbouw/Bodemtak);
+
+			container Calc
+			{
+				attribute<Int32>                              Gewascode    (/Geography/rdc_25m_NL) := /SourceData/Landbouw/BRP/Bron/perceel/gewascode[poly2grid(/SourceData/Landbouw/BRP/Bron/perceel/geometry, /Geography/rdc_25m_NL)];
+				attribute<UInt32>                             AantalCellen (CodeXTak)              := uint32(pcount(combine_data(CodeXTak, rlookup(Gewascode, BouwplanCode/code), /SourceData/Landbouw/HELP/Bodemtak_NL)));
+			}
+
+			parameter<String> FileName    := '%LocalDataProjDir%/BaseData/Landbouw/BRP_AreaalPerBodemtak_'+/ModelParameters/BRP_Year+'.mmd', Descr = "Het pad zonder hash; DecoupledFile_T zet de hash erin en geeft het pad door als StorageFile.";
+
+			parameter<String> Fingerprint :=
+				  'brp_year='   + /ModelParameters/BRP_Year
+				+ ';sql='       + PropValue(/SourceData/Landbouw/BRP/Bron/perceel, 'SqlString')
+				+ ';soil=bodem_help.tif'
+				+ ';soil_rule=' + AsList(BodemKlasse14k/name + ':' + /Classifications/Landbouw/Bodemtak/name[BodemKlasse14k/Bodemtak_rel], ',')
+				+ ';codes='     + AsList(string(BouwplanCode/code) + ':' + BouwplanCode/Teelt_name, ',')
+				+ ';grid_size=25'
+			, Descr = "De invoeren die de telling bepalen. Het studiegebied hoort er niet bij, want de telling is landelijk.";
+
+			container         Write : StorageName = "=Decoupling/StorageFile"
+			{
+				attribute<UInt32> AantalCellen (CodeXTak) := Calc/AantalCellen;
+			}
+
+			container         Read : StorageName = "=Decoupling/StorageFile", StorageReadOnly = "TRUE";
+
+			container         Decoupling := /Templates/DecoupledFile_T(FileName, Fingerprint, 'Write/AantalCellen');
+
+			container Make
+			: Descr = "Schrijft de mmd en daarna het zijbestand."
+			{
+				attribute<UInt32> AantalCellen (CodeXTak) := Write/AantalCellen, ExplicitSuppliers = "Decoupling/Write_Fingerprint";
+			}
+
+			container         Resultaat  := = !/ModelParameters/BaseDataOntkoppeld ? 'Calc' : Decoupling/MayReuse ? 'Read' : 'Make'
+			, Descr = "De telling uit de mmd als die er staat en de fingerprint klopt, anders opnieuw gerekend en met zijbestand weggeschreven.";
+
+			attribute<Float64> Cellen            (CodeXTak)                          := float64(Resultaat/AantalCellen);
+			attribute<Float64> Cellen_Totaal     (/Classifications/Landbouw/Bodemtak) := sum(Cellen, CodeXTak/second_rel);
+			attribute<Float64> Cellen_Consumptie (/Classifications/Landbouw/Bodemtak) := sum(BouwplanCode/Teelt_name[CodeXTak/first_rel] == 'Consumptie' ? Cellen : 0d, CodeXTak/second_rel);
+			attribute<Float64> Cellen_Poot       (/Classifications/Landbouw/Bodemtak) := sum(BouwplanCode/Teelt_name[CodeXTak/first_rel] == 'Poot'       ? Cellen : 0d, CodeXTak/second_rel);
+			attribute<Float64> Cellen_Zetmeel    (/Classifications/Landbouw/Bodemtak) := sum(BouwplanCode/Teelt_name[CodeXTak/first_rel] == 'Zetmeel'    ? Cellen : 0d, CodeXTak/second_rel);
+
+			attribute<Ratio>   Aandeel_Consumptie (/Classifications/Landbouw/Bodemtak) := value(float32(id(/Classifications/Landbouw/Bodemtak) != /Classifications/Landbouw/Bodemtak/V/Geen && Cellen_Totaal > 0d ? Cellen_Consumptie / Cellen_Totaal : 0d), Ratio), Descr = "Aandeel consumptieaardappelen in het aardappelareaal van de bodemtak; nul op Geen.";
+			attribute<Ratio>   Aandeel_Poot       (/Classifications/Landbouw/Bodemtak) := value(float32(id(/Classifications/Landbouw/Bodemtak) != /Classifications/Landbouw/Bodemtak/V/Geen && Cellen_Totaal > 0d ? Cellen_Poot       / Cellen_Totaal : 0d), Ratio), Descr = "Idem voor pootaardappelen, NAK en TBM samen.";
+			attribute<Ratio>   Aandeel_Zetmeel    (/Classifications/Landbouw/Bodemtak) := value(float32(id(/Classifications/Landbouw/Bodemtak) != /Classifications/Landbouw/Bodemtak/V/Geen && Cellen_Totaal > 0d ? Cellen_Zetmeel    / Cellen_Totaal : 0d), Ratio), Descr = "Idem voor zetmeelaardappelen.";
+		}
 	}
 
 	container Yield_Reduction: using = "/SourceData/Landbouw/Yield_Reduction"
