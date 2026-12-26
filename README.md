@@ -29,7 +29,7 @@ Een versie van RSopen is een tag op `main` met het jaar en de maand, zoals `v202
 3. Kopieer `cfg/main/ConfigSettings.dms.example` naar `cfg/main/ConfigSettings.dms` en vul de paden naar de brondata en naar LocalData in. Dat bestand staat niet in git.
 4. Open `cfg/main.dms` in de GeoDMS GUI, of draai een batchrun.
 
-De geografische brondata zit niet in deze repo en is deels niet openbaar. Neem voor toegang contact op met Object Vision of PBL. De [Installatie tutorial](https://github.com/ObjectVision/RSopen/wiki/Installatie-tutorial) beschrijft elke stap.
+De geografische brondata zit niet in deze repo en is deels niet openbaar. Neem voor toegang contact op met Object Vision of PBL. Waar een bron vandaan komt staat bij het item dat hem inleest; hoe je een bron ververst die periodiek uitkomt, zoals de windturbines, staat in [rs-brondata](.claude/skills/rs-brondata/SKILL.md). De [Installatie tutorial](https://github.com/ObjectVision/RSopen/wiki/Installatie-tutorial) beschrijft elke stap.
 
 ## Takken
 
