@@ -152,6 +152,8 @@
    stap van de runs in de rij het verst boven zijn claim zit, dan stopt hij het proces op zijn PID en zet hij een
    [E]-regel met de reden onder het log (de regels en de drempels staan in Waakhond.ps1). Zo'n stap start het
    script niet opnieuw; hij telt als mislukt. Geef hem een hogere -RijPiekGB als hij echt zoveel nodig heeft.
+   Naast het log van elke stap staat een tabel met dezelfde naam en de extensie .geheugen.tsv, met het geheugen van
+   de run en van de machine; groeit de kolom wissel_gb, dan is er geswapt (Waakhond.ps1).
 ================================================================================================
 #>
 [CmdletBinding()]
