@@ -12,7 +12,7 @@
 //
 // Onderdeel: SourceData: energie
 // Herkomst: data Windturbines (Windstats) (2024 en 2025; Windstats; de levering van 2024 is bewerkt door PBL)
-//   Windturbines RIVM (2022; RIVM; via Atlas Leefomgeving) Structuurvisie Wind op land (Rijk; via
+//   Windturbines RIVM (2022 en 15 september 2026; RIVM; via Atlas Leefomgeving) Structuurvisie Wind op land (Rijk; via
 //   ruimtelijkeplannen.nl) Windsnelheid op 100 m (EZK; via PDOK) Capaciteitsfactoren zon en wind (2026;
 //   Universiteit Utrecht (Space for Energy), juli 2026); kennis en rekenregels: Windstats (2024 bewerkt door PBL),
 //   RIVM, EZK en de structuurvisie Wind op land
@@ -116,7 +116,8 @@ container Wind
 			,	SqlString       = "SELECT * FROM WindStats_Export_2025_03_24_RD_NEW WHERE LZM NOT LIKE 'zee' AND Einddatum IS NULL"
 			,	Descr           = "De turbines op land die er op de peildatum staan. Een turbine met een einddatum is afgebroken en valt eruit, anders houdt zijn buffer de grond eromheen dicht, zoals rond de vervangen parken bij Almere (#902)."
 		{
-			attribute<Bool> IsGesaneerd := IsDefined(rlookup(WindStatsId, int32(Sanering/WindStatsId))), Descr = "De turbine staat in Sanering en is voor het eerste zichtjaar weg.";
+			attribute<rdc_meter> Locatie := point_xy(RDx[float64], RDy[float64], rdc_meter), Descr = "De plek van de turbine volgens de kolommen RDx en RDy van Windstats. De geometrie van het bestand is niet gebruikt, want die ligt naast de turbines.";
+			attribute<Bool> IsGesaneerd := IsDefined(rlookup(WindStatsId, int32(Sanering/WindStatsId))) || IsDefined(rlookup(WindStatsId, Saneringsprojecten/WindStatsId)), IntegrityCheck = "all(IsDefined(rlookup(Saneringsprojecten/WindStatsId, WindStatsId)))", Descr = "De turbine staat in Sanering of in Saneringsprojecten en is voor het eerste zichtjaar weg. De controle eist dat elke turbine van Saneringsprojecten in Windstats staat; ontbreekt er een in een nieuwe levering, haal hem dan uit de lijst.";
 		}
 
 		Unit<UInt32> Sanering
@@ -128,26 +129,119 @@ container Wind
 			,	SqlString       = "SELECT Id AS WindStatsId FROM XYWindstat_from_pro_sanering_vrijwaringszone_BP WHERE sanoud2010 = 1"
 			,	Descr           = "De turbines in het saneringsgebied van 2021 die voor 2010 zijn gestart, vrijwel allemaal in Flevoland. Ze worden gesaneerd zonder vervanging op dezelfde plek, die van Windpark Zeewolde uiterlijk 1 december 2026 volgens het rijksinpassingsplan, dus voor het eerste zichtjaar; Veldsituatie_2024 liet ze om dezelfde reden weg (#902).";
 
-		unit<UInt32> Punten := select_with_org_rel(!Windstats/IsGesaneerd)
-		, Descr = "De turbines van het basisjaar: die van Windstats zonder de gesaneerde. Hun buffer houdt in elk zichtjaar de grond eromheen dicht voor wonen en werken (#902)."
+		unit<UInt32> Saneringsprojecten : NrOfRows = 110
+		, Descr = "De turbines van saneringsprojecten buiten Sanering, op hun WindStatsId. Een project staat erin als een plan of besluit voorschrijft dat de turbine weggaat of niet vervangen mag worden, of als hij al is afgebroken. Komt er op dezelfde plek een grotere turbine terug, dan hoort het project er pas in als die in RIVM staat: weghalen alleen maakt daar grond vrij die in werkelijkheid dicht blijft. Alle turbines zijn voor het eerste zichtjaar weg of over hun levensduur heen (WindmolenAfschrijving). Voor Haringvlietdam en Echteld-Lienden loopt er beroep, en voor de Pijlstaartweg en de Knarweg is er geen einddatum; dat ze voor het eerste zichtjaar weg zijn is een aanname."
+		, Source = "Projecten met hun vermogen: RVO, Monitor Wind op Land 2025, op Nij Hiddum-Houw na. Turbines per project: inpassingsplan Windpark Wieringermeer (NL.IMRO.0000.EZip14wpwieringer), inpassingsplan Windplan Groen (NL.IMRO.0000.EZKip18WPGroen, artikel 11.2.3), bestemmingsplan Haringvlietdam van 22 juni 2023, projectbesluit Echteld-Lienden van 9 september 2025 (prb-2025-14934) inpassingsplan Nij Hiddum-Houw (NL.IMRO.9921.PIP2017NHH) en voor ZE-BRA, Willem-Annapolder en Jacobahaven de Monitor Wind op Land 2025 en de set van het RIVM, gekoppeld aan Windstats op ligging en vermogen"
 		{
-			attribute<rdc_meter>   geometry        := Windstats/geometry[org_rel];
-			attribute<Int32>       WindStatsId     := Windstats/WindStatsId[org_rel];
-			attribute<String>      Windpark        := Windstats/Windpark[org_rel];
-			attribute<Int32>       Vermogen        := Windstats/Vermogen[org_rel], Descr = "Vermogen in kW.";
-			attribute<Int32>       Ashoogte        := Windstats/Ashoogte[org_rel], Descr = "Ashoogte in m.";
-			attribute<Int32>       Diameter        := Windstats/Diameter[org_rel], Descr = "Rotordiameter in m.";
-			attribute<String>      Startjaar       := substr(Windstats/Startdatum[org_rel],0,4);
-			attribute<String>      Eindjaar        := substr(Windstats/Einddatum[org_rel],0,4);
+			attribute<Int32> WindStatsId :
+			[
+				//Wieringermeer: solitaire turbines op de saneringsvlakken, uiterlijk februari 2026
+				  673, 733, 814, 844, 848, 861, 915, 923, 927, 941, 945, 1091, 1304, 1708, 1713, 2287, 2288
+				, 2289, 2290, 2291, 2292, 2293, 2294, 2295, 2297, 2298, 2299, 2300, 2301, 2302, 2303, 2304, 2305, 2634
+				//Lelystad, Meeuwentocht (Windplan Groen): uiterlijk 1 juli 2029
+				, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831
+				//Lelystad, Pijlstaartweg en Knarweg (Windplan Groen): vervangen en langer laten draaien is strijdig met het plan
+				, 84, 530, 531, 543, 552, 917, 918, 919, 920, 921, 922, 1021, 1022, 1023, 1024, 1025, 1172
+				, 1173, 1174, 1176, 1178, 1180
+				//Haringvlietdam: de twee nieuwe turbines aan de andere kant van de dam mogen pas draaien als deze buiten gebruik zijn
+				, 1834, 1835, 1836, 1837, 1838, 1839
+				//Echteld-Lienden: weg voor de bouw van het nieuwe park
+				, 1577, 1578, 1579, 1580
+				//Nij Hiddum-Houw: solitaire turbines, op de luchtfoto van 2024 al weg
+				, 616, 867, 1864, 1865
+				//ZE-BRA (Anna Mariapolder, Bath en Grindweg): afgebroken in 2026, vijftien grotere turbines terug via RIVM
+				, 502, 503, 578, 1691, 1692, 1693, 1694, 1695, 1696, 1697, 1698, 1699, 1700, 1701, 1702, 1703, 1704, 1705, 1706
+				//Willem-Annapolder: in 2025 vervangen door vier grotere turbines, terug via RIVM
+				, 680, 729, 730, 731, 732, 737, 738, 739, 740, 741
+				//Jacobahaven: in 2025 vervangen door drie grotere turbines, terug via RIVM; de andere twee oude heeft Windstats al als afgebroken
+				, 1248
+			], IntegrityCheck = "all(IsDefined(this))";
+		}
+
+		Unit<UInt32> Afgebroken
+		:	StorageName     = "%RSo_DataDir%/Energie/Wind/2025/WindStats_Export_2025_03_24_RD_NEW.gpkg"
+			,	StorageReadOnly = "True"
+			,	Source          = "Zie Windstats"
+			,	StorageType     = "gdal.vect"
+			, 	DialogData      = "rdc_meter"
+			,	SyncMode        = "AllTables"
+			,	SqlString       = "SELECT * FROM WindStats_Export_2025_03_24_RD_NEW WHERE LZM NOT LIKE 'zee' AND Einddatum IS NOT NULL"
+			,	Descr           = "De turbines op land die volgens Windstats zijn afgebroken. Ze dienen alleen om in RIVM de turbines te herkennen die daar nog in staan maar al weg zijn."
+		{
+			attribute<rdc_meter> Locatie := point_xy(RDx[float64], RDy[float64], rdc_meter);
+		}
+
+		unit<UInt32> Gesaneerd := select_with_org_rel(Windstats/IsGesaneerd);
+		unit<UInt32> Bestaand  := select_with_org_rel(!Windstats/IsGesaneerd)
+		, Descr = "De turbines van Windstats zonder de gesaneerde (Sanering en Saneringsprojecten)."
+		{
+			attribute<rdc_meter> Locatie := Windstats/Locatie[org_rel];
+		}
+
+		unit<UInt32> Verdwenen := union_unit(Afgebroken, Gesaneerd)
+		, Descr = "De turbines die weg zijn of voor het eerste zichtjaar verdwijnen."
+		{
+			attribute<rdc_meter> Locatie       := union_data(., Afgebroken/Locatie, Windstats/Locatie[Gesaneerd/org_rel]);
+			attribute<Int32>     Vermogen      := union_data(., Afgebroken/Vermogen, Windstats/Vermogen[Gesaneerd/org_rel]);
+			unit<UInt32>         Plek          := unique(Locatie)
+			, Descr = "De plekken zonder dubbelen, want connect eist unieke punten."
+			{
+				attribute<Int32> Vermogen_Plek := max(Verdwenen/Vermogen, rlookup(Verdwenen/Locatie, Values)), Descr = "Het vermogen in kW van de grootste turbine die er stond.";
+			}
+		}
+
+		unit<UInt32> RIVM
+		:	StorageName     = "='%RSo_DataDir%/Energie/Wind/rivm_windturbines_vermogen_actueel_'+/ModelParameters/Wind/RIVM_Peildatum+'.json'"
+			,	StorageReadOnly = "True"
+			,	Source          = "RIVM, WFS data.rivm.nl/geo/alo, laag alo:rivm_windturbines_vermogen_actueel, publiek domein; de stand van ModelParameters/Wind/RIVM_Peildatum, gedownload op 26 december 2026. De Nationale Energieatlas stelt de set samen uit gegevens van het RIVM, de BGT, Rijkswaterstaat, OpenStreetMap en het Register Externe Veiligheid. Ophalen en vernieuwen: .claude/skills/rs-brondata/SKILL.md"
+			,	url             = "https://data.overheid.nl/dataset/54341-windturbines---vermogen"
+			,	StorageType     = "gdal.vect"
+			, 	DialogData      = "rdc_meter"
+			,	Descr           = "De windturbines in en rond Nederland volgens het RIVM. De set is actueler dan Windstats maar kent geen bouwjaar; Punten neemt er alleen de turbines uit over die Windstats nog niet heeft (IsNieuw)."
+		{
+			attribute<rdc_meter> geometry;
+			attribute<Float64>   kw;
+			attribute<Float64>   ash;
+			attribute<Float64>   diam;
+			attribute<String>    land;
+			attribute<String>    ondergrond;
+			attribute<String>    naam;
+			attribute<String>    prov_naam;
+			attribute<String>    datum;
+			attribute<Bool>      IsGroot           := land == 'Nederland' && ondergrond != 'zee' && kw >= /ModelParameters/Wind/RIVM_MinimumVermogen, IntegrityCheck = "any(this)", Descr = "Een turbine in Nederland, niet op zee, vanaf RIVM_MinimumVermogen. De controle vangt een levering die het land anders schrijft.";
+			attribute<Float64>   Afstand_Bestaand  := dist(Bestaand/Locatie[connect(Bestaand/Locatie, geometry)], geometry)[Float64], Descr = "De afstand in meters tot de dichtstbijzijnde turbine van Bestaand.";
+			attribute<Verdwenen/Plek> Verdwenen_rel := connect(Verdwenen/Plek/Values, geometry);
+			attribute<Float64>   Afstand_Verdwenen := dist(Verdwenen/Plek/Values[Verdwenen_rel], geometry)[Float64], Descr = "De afstand in meters tot de dichtstbijzijnde turbine van Verdwenen.";
+			attribute<Bool>      IsNieuw           := IsGroot && Afstand_Bestaand > /ModelParameters/Wind/RIVM_Koppelafstand
+			                                          && (Afstand_Verdwenen > /ModelParameters/Wind/RIVM_Koppelafstand
+			                                              || kw > /ModelParameters/Wind/RIVM_Opschaalfactor * float64(Verdwenen/Plek/Vermogen_Plek[Verdwenen_rel]))
+			, IntegrityCheck = "float64(sum(uint32(this))) <= /ModelParameters/Wind/RIVM_MaxAandeelNieuw * float64(sum(uint32(IsGroot)))"
+			, Descr = "De turbine staat nog niet in Windstats: er staat geen turbine van Bestaand op zijn plek, en stond er een van Verdwenen, dan is hij duidelijk groter. Op vermogen alleen koppelen kan niet, want RIVM en Windstats geven voor dezelfde turbine vaak een ander vermogen. Zijn er meer nieuwe dan RIVM_MaxAandeelNieuw, dan passen de plekken van de twee bronnen niet op elkaar.";
+			attribute<String>    Startjaar         := substr(datum,5,2) == '01' ? string(uint32(substr(datum,0,4)) - 1) : substr(datum,0,4), Descr = "Het jaar waarin de turbine er kwam, afgeleid uit de datum waarop het RIVM hem opnam: een turbine uit een januarilevering is van het jaar ervoor. Een benadering, want de set kent geen bouwjaar.";
+		}
+
+		unit<UInt32> Nieuw  := select_with_org_rel(RIVM/IsNieuw);
+
+		unit<UInt32> Punten := union_unit(Bestaand, Nieuw)
+		, Descr = "De turbines van het basisjaar: die van Windstats zonder de gesaneerde (Bestaand), aangevuld met de nieuwe uit de set van het RIVM (Nieuw). Hun buffer houdt in elk zichtjaar de grond eromheen dicht voor wonen en werken (#902)."
+		{
+			attribute<rdc_meter>   geometry        := union_data(., Bestaand/Locatie, RIVM/geometry[Nieuw/org_rel]);
+			attribute<Int32>       WindStatsId     := union_data(., Windstats/WindStatsId[Bestaand/org_rel], const(null_i, Nieuw)), Descr = "Het nummer in Windstats, leeg voor een turbine uit de set van het RIVM.";
+			attribute<String>      Windpark        := union_data(., Windstats/Windpark[Bestaand/org_rel], RIVM/naam[Nieuw/org_rel]);
+			attribute<Int32>       Vermogen        := union_data(., Windstats/Vermogen[Bestaand/org_rel], Int32(round(RIVM/kw[Nieuw/org_rel]))), Descr = "Vermogen in kW.";
+			attribute<Int32>       Ashoogte        := union_data(., Windstats/Ashoogte[Bestaand/org_rel], Int32(round(RIVM/ash[Nieuw/org_rel]))), Descr = "Ashoogte in m.";
+			attribute<Int32>       Diameter        := union_data(., Windstats/Diameter[Bestaand/org_rel], Int32(round(RIVM/diam[Nieuw/org_rel]))), Descr = "Rotordiameter in m.";
+			attribute<String>      Startjaar       := union_data(., substr(Windstats/Startdatum[Bestaand/org_rel],0,4), RIVM/Startjaar[Nieuw/org_rel]);
+			attribute<String>      Provincie       := union_data(., Windstats/Provincie[Bestaand/org_rel], RIVM/prov_naam[Nieuw/org_rel]);
 			attribute<AdminDomain> AdminDomain_rel := geometry[AdminDomain];
 			attribute<bool>        IsMeerDan2MW    := Vermogen >= 2000i;
 			attribute<Bool>        IsBuitenStand   := !MakeDefined(/Geography/AdminDomain/IsCompactedDomain[AdminDomain_rel] && /Geography/rdc_meter/IsStudyArea_AdminDomain[AdminDomain_rel], FALSE), Descr = "De turbine staat buiten de stand van het basisjaar: zijn cel ligt niet in CompactedAdminDomain of niet in het studiegebied, zoals in het IJsselmeer en op kuststroken, dijken en opgespoten land net buiten de provinciegrens. De allocatie en de stand per regio tellen zijn vermogen niet mee. Ligt de cel in het studiegebied, dan houdt de kaart van de stand er de waarde van het basisjaar (CalcStand), en zit dat vermogen dus zowel op die kaart als in Vermogen_BuitenStand.";
-			attribute</SourceData/RegioIndelingen/Provincie> Provincie_rel := rlookup(lowercase(Windstats/Provincie[org_rel]), lowercase(/SourceData/RegioIndelingen/Provincie/Label)), IntegrityCheck = "all(IsDefined(this) || !IsBuitenStand)", Descr = "De provincie van de turbine volgens het register van Windstats, dus ook in het water waar de CBS-grenzen geen provincie kennen.";
+			attribute</SourceData/RegioIndelingen/Provincie> Provincie_rel := rlookup(lowercase(Provincie), lowercase(/SourceData/RegioIndelingen/Provincie/Label)), IntegrityCheck = "all(IsDefined(this) || !IsBuitenStand)", Descr = "De provincie van de turbine volgens Windstats of het RIVM, dus ook in het water waar de CBS-grenzen geen provincie kennen.";
 		}
 		
-		attribute<MW> Vermogen_BuitenStand (/SourceData/RegioIndelingen/Provincie) := sum(punten/IsBuitenStand ? convert(punten/Vermogen[Units/kW], MW) : 0[MW], punten/Provincie_rel), Descr = "Het vermogen van de turbines buiten de stand van het basisjaar (IsBuitenStand), per provincie van het register van Windstats; de windclaim trekt het af (Wind_T). Een vast bedrag zonder afschrijving: deze turbines worden ter plekke vervangen.", Source = "Windstats, kolommen Provincie en Vermogen, veldsituatie van 3 maart 2025";
+		attribute<MW> Vermogen_BuitenStand (/SourceData/RegioIndelingen/Provincie) := sum(punten/IsBuitenStand ? convert(punten/Vermogen[Units/kW], MW) : 0[MW], punten/Provincie_rel), Descr = "Het vermogen van de turbines buiten de stand van het basisjaar (IsBuitenStand), per provincie van het register van Windstats; de windclaim trekt het af (Wind_T). Een vast bedrag zonder afschrijving: deze turbines worden ter plekke vervangen.", Source = "Windstats, kolommen Provincie en Vermogen, veldsituatie van 3 maart 2025, en RIVM voor de nieuwe turbines";
 
-		parameter<String> Startjaar_Versie := '2026-12-07', Descr = "Versiesleutel van het startjaar per cel (AdminDomain/jaartal_ingebruikname) met de datum van de laatste wijziging. Hij zit in de fingerprint van de basisjaarstand met de windsector; verander hem mee met de regel.";
+		parameter<String> Startjaar_Versie := '2026-12-26', Descr = "Versiesleutel van het startjaar per cel (AdminDomain/jaartal_ingebruikname) met de datum van de laatste wijziging. Hij zit in de fingerprint van de basisjaarstand met de windsector; verander hem mee met de regel.";
 
 		unit<IPoint> AdminDomain := Geography/AdminDomain
 		, using = "ModelParameters/wind"
@@ -158,25 +252,13 @@ container Wind
 			                                                          / sum(IsDefined(float64(punten/Startjaar)) ? float64(punten/Vermogen) : 0d, punten/AdminDomain_rel)))[Yr]
 			                                             : null_f[yr]
 			, IntegrityCheck = "all(IsDefined(this) || !IsDefined(Vermogen_enkelecellen))"
-			, Descr = "Het startjaar van de turbines in de cel uit Windstats, gewogen naar vermogen en afgerond op hele jaren, leeg waar geen turbine met een startdatum staat. De afschrijving op leeftijd (WindmolenAfschrijving) rekent ermee, alleen in een profiel met de windsector."
-			, Source = "Windstats, kolom Startdatum, veldsituatie van 3 maart 2025";
+			, Descr = "Het startjaar van de turbines in de cel (Punten/Startjaar), gewogen naar vermogen en afgerond op hele jaren, leeg waar geen turbine met een startdatum staat. De afschrijving op leeftijd (WindmolenAfschrijving) rekent ermee, alleen in een profiel met de windsector."
+			, Source = "Windstats, kolom Startdatum, veldsituatie van 3 maart 2025, en RIVM, kolom datum, voor de nieuwe turbines";
 			attribute<MW>       Vermogen_enkelecellen := sum(convert(punten/Vermogen[Units/kW],MW), punten/AdminDomain_rel) > 0[MW] ? sum(convert(punten/Vermogen[Units/kW],MW), punten/AdminDomain_rel) : (0/0)[MW]; 
 			attribute<Meter>    Ashoogte              := mean(punten/Ashoogte[Meter], punten/AdminDomain_rel);
 			attribute<Meter>    Rotordiameter         := mean(punten/Diameter[Meter], punten/AdminDomain_rel);
-			attribute<Meter>    MaxWerpAfstandNom     := d_nom[meter];
-			
-			// De berekening van de maximale werpafstand (nominaal) is gebaseerd op de balistische benadering zoals beschreven in het RIVM Rekenvoorschrift voor het bepalen van de risico’s van windturbines (RIVM, 2009/2011/2013/2017) 
-			// en de Handreiking Risicozonering Windturbines (Ministerie van IenM/RVO). In deze documenten wordt de werpafstand bepaald uit de tipsnelheid en de valhoogte; de hier gebruikte formule vormt een vereenvoudigde 
-			// representatie daarvan (zonder luchtweerstand, met 𝑅𝑧​=R).
-			attribute<float32> D       := value(Rotordiameter,float32), Descr = "Rotordiameter";
-			attribute<float32> R       := D / 2f, Descr = "Rotorradius";
-			attribute<float32> H       := value(Ashoogte, float32), Descr = "Ashoogte";
-			attribute<float32> P       := value(Vermogen_enkelecellen,float32), Descr = "Nominaal elektrisch vermogen in MW";
-			attribute<float32> A       := float32(pi()) * sqr(R), Descr = "Oppervlakte van de rotorcirkel, πR²  A=π(D/2)^2";
-			attribute<float32> V_rated := ((P * 1000000f) / (0.5f * ρ * A * C_p * η))^(1f/3f), Descr = "Rated windsnelheid bij opgegeven vermogen en Cp";
-			attribute<float32> v_tip   := min_elem(λ * V_rated, 90f), Descr = "Tipsnelheid met een typische tip-speed-ratio lambda. Fabrikanten begrenzen rpm zodat tip-snelheid altijd rond dezelfde max (80–90 m/s) blijft.";
-			attribute<float32> H_eff   := H + (α * (D / 2f)), Descr = "Effectieve loslaathoogte; varieert met α";
-			attribute<float32> d_nom   := v_tip * sqrt((2f * H_eff) / g), Descr = "Maximale werpafstand (nominaal, zonder luchtweerstand)";
+			attribute<Meter>    MaxWerpAfstandNom     := (WerpAfstandNom_Factor * (value(Vermogen_enkelecellen, float32)^WerpAfstandNom_MachtVermogen) * (value(Ashoogte, float32)^WerpAfstandNom_MachtAshoogte))[meter]
+			, Descr = "De maximale werpafstand bij nominaal toerental, met het vermogen in MW en de ashoogte in meters. Hij volgt de reeks van ModelParameters/Wind/MaxWerpAfstand, zodat een bestaande en een nieuwe turbine van dezelfde maat dezelfde buffer krijgen (#959).";
 		}
 	}
 	
