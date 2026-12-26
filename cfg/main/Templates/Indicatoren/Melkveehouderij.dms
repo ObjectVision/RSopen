@@ -1,0 +1,148 @@
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//
+// Dit is RSOpen, de open source versie van het model RuimteScanner. Het scipt wordt uitgegeven onder GNU-GPL licentie.
+//
+// RSOpen is ontwikkeld door PBL Planbureau voor de Leefomgeving, i.s.m Object Vision, VU Vrije Universiteit Amsterdam en Deltares
+// Opdrachtgever/ontwikkelaar PBL: Bas van Bemmel (Bas.vanBemmel@pbl.nl)
+// Contactpersoon/ontwikkelaar Object Vision: Jip Claassens (jclaassens@objectvision.nl)
+// Contactpersoon/ontwikkelaar Deltares: Bart Rijken (bart.rijken@deltares.nl)
+//
+// Bevat de sub-items: Melkveehouderij.
+//
+// Onderdeel: Indicatoren landbouw (#789)
+// Herkomst: CBS 80781ned (data/CBS_Landbouwtelling), Water Wijzer Landbouw via BaseData/Landbouw; kentallen KWIN Veehouderij 2025-2026 en PBL Landbouw- en Natuurverkenning 2025
+//
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+
+container Melkveehouderij
+: Descr = "Melkkoeien, melk en saldo van dit zichtjaar per cel, per gemeente en per provincie (#789). De koeien van het basisjaar (BaseData/Landbouw/Melkvee) blijven alleen op cellen die de klasse gg_vee houden,
+			volgen daar de opbrengstderving van het zichtjaar en worden zo nodig begrensd door het plafond rond Natura 2000; is dat samen meer dan het koeienpad van de variant toelaat, dan schaalt een factor
+			voor het hele studiegebied ze terug. De posten Stad, Gewaswissel, NatuurWater, Overig, Derving, Plafond en Restpost tellen per cel op tot het verschil met het basisjaar. Stuurt de allocatie niet."
+{
+	container Lb := ='ThisVariantData/Suitability/'+Zichtjaar_name+'/Landbouw';
+	container GG := ='ThisVariantData/Suitability/'+Zichtjaar_name+'/Landbouw/per_LandbouwKlasse/GG_vee';
+	container P  := /ModelParameters/Landbouw/Melkvee;
+	container B  := /BaseData/Landbouw/Melkvee;
+
+	parameter</ModelParameters/Landbouw/Melkvee/Veestapel/Koeienpad> Pad_rel := rlookup(/VariantParameters/VariantK/Koeienpad[Variant_rel], P/Veestapel/Koeienpad/name), IntegrityCheck = "IsDefined(this)";
+	parameter<Float32>               f_pad        := min_elem(max_elem((Lb/jr - Lb/jr0) / (P/Veestapel/Koeienpad_Eindjaar - Lb/jr0), 0f), 1f), Descr = "Het deel van het koeienpad dat dit zichtjaar heeft afgelegd.";
+	parameter<Float32>               Index_Koeien := 1f - f_pad * (1f - P/Veestapel/Koeienpad/Koeien_2050[Pad_rel]), Descr = "Het aantal koeien van het koeienpad in dit zichtjaar, als index op het basisjaar.";
+	parameter<Float32>               Index_Melk   := 1f - f_pad * (1f - P/Veestapel/Koeienpad/Melk_2050[Pad_rel])  , Descr = "De melkproductie van het koeienpad in dit zichtjaar, als index op het basisjaar.";
+
+	container Cel
+	: Descr = "De tussenstappen per cel. Dichtheden in koeien per hectare."
+	{
+		attribute</Classifications/Actor/LandbouwKlasses> Klasse (AdminDomain) := /Classifications/Actor/Sector/xSubsector/LandbouwK_rel[Stand/SubSector_rel], Descr = "De landbouwklasse die de allocatie tot en met dit zichtjaar op de cel legde.";
+		attribute<Bool>    IsGGvee     (AdminDomain) := Klasse == /Classifications/Actor/LandbouwKlasses/V/GG_vee;
+		attribute<Bool>    IsStedelijk (AdminDomain) := /Classifications/Actor/Sector/IsStedelijk[/Classifications/Actor/Sector/xSubsector/Sector_rel[Stand/SubSector_rel]], Descr = "Heeft de allocatie de cel tot en met dit zichtjaar aan een stedelijke sector gegeven? Die labels blijven over de zichtjaren staan.";
+		attribute<Bool>    IsNieuweNatuurWater (AdminDomain) := (
+				(/Classifications/Grondgebruik/LandgebruikType/IsNatuur[Stand/Landgebruik_Type] || /Classifications/Grondgebruik/LandgebruikType/IsWater[Stand/Landgebruik_Type])
+				&& !(/Classifications/Grondgebruik/LandgebruikType/IsNatuur[Basisjaar/Stand/Landgebruik_Type] || /Classifications/Grondgebruik/LandgebruikType/IsWater[Basisjaar/Stand/Landgebruik_Type])
+			) || /Classifications/Actor/Sector/IsWaterberging[Stand/Sector_rel]
+		, Descr = "Sinds het basisjaar natuur of water geworden volgens het type in de stand, of gealloceerde waterberging. Die laatste via de sector, want een gealloceerde sector verzet het type in de stand niet.";
+
+		attribute<koe_ha>  D_Potentieel (AdminDomain) := IsGGvee ? (B/IJkfactor_Cel * (GG/Ruwvoer_aanbod / P/Dier/Ruwvoer_per_koe)[float32])[koe_ha] : 0[koe_ha], Descr = "De dichtheid die de cel dit zichtjaar voert, met de ijkfactor van haar gemeente.";
+		attribute<koe_ha>  D_Plafond    (AdminDomain) := =/VariantParameters/VariantK/KoeienplafondRondN2K[Variant_rel] ? '/BaseData/Omgeving/Natura2000/Afstand <= P/Veestapel/Plafond_N2K_Afstand ? min_elem(D_Potentieel, P/Veestapel/Plafond_N2K) : D_Potentieel' : 'D_Potentieel', Descr = "D_Potentieel na het plafond rond Natura 2000, waar dat in de variant aan staat.";
+
+		attribute<koe>     K_Potentieel (AdminDomain) := (D_Potentieel[float32] * (AdminDomain/NrHaPerCell)[float32])[koe];
+		attribute<koe>     K_Plafond    (AdminDomain) := (D_Plafond[float32] * (AdminDomain/NrHaPerCell)[float32])[koe];
+
+		parameter<Float64> Som_Plafond  := sum(float64(K_Plafond[float32]));
+		parameter<Float32> Restfactor   := Som_Plafond > 0d ? min_elem(Index_Koeien * float32(sum(float64(B/Koeien_Basisjaar[float32])) / Som_Plafond), 1f) : 0f, Descr = "De factor waarmee alle cellen worden teruggeschaald tot het koeienpad; een als er al minder koeien zijn dan het pad toelaat.";
+
+		attribute<koe_ha>  Dichtheid    (AdminDomain) := D_Plafond * Restfactor;
+
+		attribute<Ratio>   Bio          (AdminDomain) := P/Veestapel/Bio_Aandeel[/SourceData/Landbouw/HELP/Bodemtak_rel];
+		attribute<Float32> Melk_perKoe  (AdminDomain) := ((1f - Bio[float32]) * P/Dier/Melk_per_koe[float32] + Bio[float32] * P/Veestapel/Bio_Melk_koe[float32]) * (Index_Koeien > 0f ? Index_Melk / Index_Koeien : 0f), Descr = "Ton melk per koe per jaar; de melk volgt haar eigen index en daalt minder dan de koeien.";
+		attribute<Eur_koe_jaarlijks> Saldo_perKoe (AdminDomain) := (1f - Bio[float32]) * GG/Saldo_dier_koe
+		                                              + Bio[float32] * (P/Veestapel/Bio_Saldo_koe + (P/Veestapel/Bio_Melk_koe[float32] * P/Veestapel/Bio_Melkprijs[float32] * (/VariantParameters/VariantK/Prijsfactor_Melk[Variant_rel][float32] - 1f))[Eur_koe_jaarlijks]), Descr = "Saldo per koe zonder grondposten. Rekent op de vaste melkgift van Dier en Bio_Melk_koe: de hogere melk per koe van het koeienpad (Melk_perKoe) verandert het saldo, het ruwvoer en de excretie per koe niet.";
+		attribute<ton_ha_jaarlijks>  Balans       (AdminDomain) := GG/Ruwvoer_aanbod - Dichtheid * P/Dier/Ruwvoer_per_koe;
+		attribute<kg_ha_jaarlijks>   N_overschot  (AdminDomain) := max_elem(Dichtheid * P/Mest/N_excretie_per_koe - Lb/Gebruiksnorm_N, 0[kg_ha_jaarlijks]);
+		attribute<Eur_Ha_jaarlijks>  Saldo_perHa  (AdminDomain) := Dichtheid * Saldo_perKoe
+		                                              + max_elem(Balans, 0[ton_ha_jaarlijks]) * GG/Prijs_verkoop
+		                                              + min_elem(Balans, 0[ton_ha_jaarlijks]) * P/Grond/Prijs_ruwvoer_aankoop
+		                                              - GG/Grondkosten
+		                                              - N_overschot / P/Mest/N_per_m3 * Lb/Mestprijs
+		                                              + GG/Subsidie, Descr = "Het saldo per hectare bij de dichtheid van de indicator, met dezelfde posten als Templates/Landbouw/Dairy_T.";
+	}
+
+	// -- de bron van de tabellen (#824): berekend of uit de tifs van dit zichtjaar teruggelezen --
+	container Calc
+	{
+		attribute<koe>           Koeien_Basisjaar (AdminDomain) := B/Koeien_Basisjaar;
+		attribute<koe>           Koeien           (AdminDomain) := Cel/K_Plafond * Cel/Restfactor;
+		attribute<ton_jaarlijks> Melk             (AdminDomain) := (Koeien[float32] * Cel/Melk_perKoe)[ton_jaarlijks];
+		attribute<Eur>           Saldo            (AdminDomain) := Cel/IsGGvee && /SourceData/Landbouw/HELP/HeeftBodem ? (Cel/Saldo_perHa[float32] * (AdminDomain/NrHaPerCell)[float32])[Eur] : 0[Eur];
+		attribute<koe>           Stad             (AdminDomain) := !Cel/IsGGvee && Cel/IsStedelijk ? -Koeien_Basisjaar : 0[koe];
+		attribute<koe>           Gewaswissel      (AdminDomain) := Cel/IsGGvee
+			? (B/IsGGvee ? 0[koe] : Cel/K_Potentieel)
+			: !Cel/IsStedelijk && IsDefined(Cel/Klasse) ? -Koeien_Basisjaar : 0[koe]
+		, Descr = "Koeien van cellen die een ander gewas kregen (verlies) en op cellen die nieuw gg_vee werden (winst); de som per regio is netto.";
+		attribute<koe>           NatuurWater      (AdminDomain) := !Cel/IsGGvee && !Cel/IsStedelijk && IsNull(Cel/Klasse) && Cel/IsNieuweNatuurWater ? -Koeien_Basisjaar : 0[koe], Descr = "Koeien van cellen zonder landbouwklasse die sinds het basisjaar natuur, water of waterberging zijn geworden.";
+		attribute<koe>           Overig           (AdminDomain) := !Cel/IsGGvee && !Cel/IsStedelijk && IsNull(Cel/Klasse) && !Cel/IsNieuweNatuurWater ? -Koeien_Basisjaar : 0[koe], Descr = "Koeien van de andere cellen zonder landbouwklasse en zonder stedelijke sector: vooral grond die in de stand nog grasland of mais is en waar de allocatie geen gewas toewees, daarnaast grond die in het basisjaar al natuur of water was en sectoren zonder verstedelijking zoals zon en stedelijk groen. Grotendeels geen afname door een ander grondgebruik.";
+		attribute<koe>           Derving          (AdminDomain) := Cel/IsGGvee && B/IsGGvee ? Cel/K_Potentieel - Koeien_Basisjaar : 0[koe], Descr = "Koeien minder of meer doordat de cel een ander ruwvoeraanbod heeft dan in de basisverdeling. Ook het effect van deep drainage van de variant zit in deze post, want de basisverdeling rekent zonder.";
+		attribute<koe>           Plafond          (AdminDomain) := Cel/K_Plafond - Cel/K_Potentieel;
+		attribute<koe>           Restpost         (AdminDomain) := Koeien - Cel/K_Plafond
+		, IntegrityCheck = "all(abs((Stad + Gewaswissel + NatuurWater + Overig + Derving + Plafond + this) - (Koeien - Koeien_Basisjaar)) < 0.01[koe])";
+	}
+	container Write
+	{
+		attribute<koe>           Koeien_Basisjaar (AdminDomain) := Calc/Koeien_Basisjaar, StorageName = "=replace(StorageStr, '@V@', 'Koeien_Basisjaar')", StorageType = "gdalwrite.grid";
+		attribute<koe>           Koeien           (AdminDomain) := Calc/Koeien          , StorageName = "=replace(StorageStr, '@V@', 'Koeien')"          , StorageType = "gdalwrite.grid";
+		attribute<ton_jaarlijks> Melk             (AdminDomain) := Calc/Melk            , StorageName = "=replace(StorageStr, '@V@', 'Melk')"            , StorageType = "gdalwrite.grid";
+		attribute<Eur>           Saldo            (AdminDomain) := Calc/Saldo           , StorageName = "=replace(StorageStr, '@V@', 'Saldo')"           , StorageType = "gdalwrite.grid";
+		attribute<koe>           Stad             (AdminDomain) := Calc/Stad            , StorageName = "=replace(StorageStr, '@V@', 'Stad')"            , StorageType = "gdalwrite.grid";
+		attribute<koe>           Gewaswissel      (AdminDomain) := Calc/Gewaswissel     , StorageName = "=replace(StorageStr, '@V@', 'Gewaswissel')"     , StorageType = "gdalwrite.grid";
+		attribute<koe>           NatuurWater      (AdminDomain) := Calc/NatuurWater     , StorageName = "=replace(StorageStr, '@V@', 'NatuurWater')"     , StorageType = "gdalwrite.grid";
+		attribute<koe>           Overig           (AdminDomain) := Calc/Overig          , StorageName = "=replace(StorageStr, '@V@', 'Overig')"          , StorageType = "gdalwrite.grid";
+		attribute<koe>           Derving          (AdminDomain) := Calc/Derving         , StorageName = "=replace(StorageStr, '@V@', 'Derving')"         , StorageType = "gdalwrite.grid";
+		attribute<koe>           Plafond          (AdminDomain) := Calc/Plafond         , StorageName = "=replace(StorageStr, '@V@', 'Plafond')"         , StorageType = "gdalwrite.grid";
+		attribute<koe>           Restpost         (AdminDomain) := Calc/Restpost        , StorageName = "=replace(StorageStr, '@V@', 'Restpost')"        , StorageType = "gdalwrite.grid";
+	}
+	container Read
+	{
+		attribute<koe>           Koeien_Basisjaar (AdminDomain) : StorageName = "=replace(StorageStr, '@V@', 'Koeien_Basisjaar')", StorageType = "gdal.grid", StorageReadOnly = "True";
+		attribute<koe>           Koeien           (AdminDomain) : StorageName = "=replace(StorageStr, '@V@', 'Koeien')"          , StorageType = "gdal.grid", StorageReadOnly = "True";
+		attribute<ton_jaarlijks> Melk             (AdminDomain) : StorageName = "=replace(StorageStr, '@V@', 'Melk')"            , StorageType = "gdal.grid", StorageReadOnly = "True";
+		attribute<Eur>           Saldo            (AdminDomain) : StorageName = "=replace(StorageStr, '@V@', 'Saldo')"           , StorageType = "gdal.grid", StorageReadOnly = "True";
+		attribute<koe>           Stad             (AdminDomain) : StorageName = "=replace(StorageStr, '@V@', 'Stad')"            , StorageType = "gdal.grid", StorageReadOnly = "True";
+		attribute<koe>           Gewaswissel      (AdminDomain) : StorageName = "=replace(StorageStr, '@V@', 'Gewaswissel')"     , StorageType = "gdal.grid", StorageReadOnly = "True";
+		attribute<koe>           NatuurWater      (AdminDomain) : StorageName = "=replace(StorageStr, '@V@', 'NatuurWater')"     , StorageType = "gdal.grid", StorageReadOnly = "True";
+		attribute<koe>           Overig           (AdminDomain) : StorageName = "=replace(StorageStr, '@V@', 'Overig')"          , StorageType = "gdal.grid", StorageReadOnly = "True";
+		attribute<koe>           Derving          (AdminDomain) : StorageName = "=replace(StorageStr, '@V@', 'Derving')"         , StorageType = "gdal.grid", StorageReadOnly = "True";
+		attribute<koe>           Plafond          (AdminDomain) : StorageName = "=replace(StorageStr, '@V@', 'Plafond')"         , StorageType = "gdal.grid", StorageReadOnly = "True";
+		attribute<koe>           Restpost         (AdminDomain) : StorageName = "=replace(StorageStr, '@V@', 'Restpost')"        , StorageType = "gdal.grid", StorageReadOnly = "True";
+	}
+	container       Bron       := = /ModelParameters/TabellenUitExport ? 'Read' : 'Calc';
+	parameter<String> StorageStr := '%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Melkveehouderij_@V@_'+Zichtjaar_name+'_'+/ModelParameters/StudyArea+'.tif';
+
+	template Tabel_T
+	{
+		parameter<String> RegioPad;
+		parameter<String> TabelNaam;
+
+		unit<UInt32> Regio := =RegioPad;
+
+		unit<UInt32> Tabel := Regio
+		,	StorageName = "='%LocalDataProjDir%/Indicatoren/'+Casus_name+'/Melkveehouderij_'+TabelNaam+'_'+Zichtjaar_name+'_'+/ModelParameters/StudyArea+'.csv'"
+		,	StorageType = "gdalwrite.vect"
+		{
+			attribute<String>        Regio_name       := Regio/name;
+			attribute<koe>           Koeien_Basisjaar := sum(Bron/Koeien_Basisjaar, Regio/Per_AdminDomain_Fijn);
+			attribute<koe>           Koeien           := sum(Bron/Koeien          , Regio/Per_AdminDomain_Fijn);
+			attribute<ton_jaarlijks> Melk             := sum(Bron/Melk            , Regio/Per_AdminDomain_Fijn);
+			attribute<Eur>           Saldo            := sum(Bron/Saldo           , Regio/Per_AdminDomain_Fijn);
+			attribute<koe>           Stad             := sum(Bron/Stad            , Regio/Per_AdminDomain_Fijn);
+			attribute<koe>           Gewaswissel      := sum(Bron/Gewaswissel     , Regio/Per_AdminDomain_Fijn);
+			attribute<koe>           NatuurWater      := sum(Bron/NatuurWater     , Regio/Per_AdminDomain_Fijn);
+			attribute<koe>           Overig           := sum(Bron/Overig          , Regio/Per_AdminDomain_Fijn);
+			attribute<koe>           Derving          := sum(Bron/Derving         , Regio/Per_AdminDomain_Fijn);
+			attribute<koe>           Plafond          := sum(Bron/Plafond         , Regio/Per_AdminDomain_Fijn);
+			attribute<koe>           Restpost         := sum(Bron/Restpost        , Regio/Per_AdminDomain_Fijn);
+		}
+	}
+
+	container PerGemeente  := Tabel_T('/SourceData/RegioIndelingen/Gemeente'           , 'PerGemeente');
+	container PerProvincie := Tabel_T('/SourceData/RegioIndelingen/Provincie/StudyArea', 'PerProvincie');
+}
