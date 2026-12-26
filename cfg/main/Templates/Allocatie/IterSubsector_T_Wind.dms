@@ -52,6 +52,7 @@ Template IterSubsector_T_Wind
 		attribute<Bool>    IsNietToegestaan_Dynamisch_PrevSectorAllocRegios := =Context/ThisSectorAllocRegio/name+'/Restricties_Dynamisch_Wind/IsNietToegestaan_Dynamisch', Descr = "Is er in een voorgaande sector alloc regio iets gealloceerd waardoor er nu geen wind meer toegestaan is?";
 		attribute<Bool>    IsNietToegestaan_Dynamisch_PrevIter := Restricties_Dynamisch/Bestaande_turbines/IsNietToegestaan || Restricties_Dynamisch/Tussenruimte_rijen/IsNietToegestaan, Descr = "Is er in een voorgaande iteratie iets gealloceerd waardoor er nu geen wind meer toegestaan is?";
 		attribute<Bool>    IsPlekVanDezeIteratie               := =IsOpschalingsiteratie ? 'collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, ThisVariantData/Trede/src/BinnenOpschalingWind)' : 'const(TRUE, CompactedAdminDomain)', Descr = "Mag deze iteratie op de cel een turbine zetten? In een opschalingsiteratie alleen op de oude plekken, daarna overal.";
+		attribute<Bool>    Beschikbaar_ZonderRijen             := Beschikbaar_src && IsPlekVanDezeIteratie && !IsNietToegestaan_Dynamisch_PrevSectorAllocRegios && !Restricties_Dynamisch/Bestaande_turbines/IsNietToegestaan, Descr = "Is de cel beschikbaar als de regel voor rijen achter elkaar (Tussenruimte_rijen) nog niet meetelt?";
 		attribute<Bool>    Beschikbaar                         := Beschikbaar_src && IsPlekVanDezeIteratie && !IsNietToegestaan_Dynamisch_PrevSectorAllocRegios && !IsNietToegestaan_Dynamisch_PrevIter, Descr = "Is de cel beschikbaar voor allocatie in deze iteratie?";
 		
 		container Restricties_Dynamisch
@@ -73,35 +74,56 @@ Template IterSubsector_T_Wind
 				}
 			}
 
-			// hooguit max_aantal_rijen_zonder_tussenruimte rijen achter elkaar --> voor en achter een staande turbine blijft de tussenruimte vrij
+			// hooguit max_aantal_rijen_zonder_tussenruimte rijen achter elkaar --> daarna blijft de tussenruimte vrij
 			container Tussenruimte_rijen
-			: Descr = "Een patroon van StempelProcedure houdt na max_aantal_rijen_zonder_tussenruimte rijen ruimte vrij, maar het patroon van een volgende iteratie vult die ruimte weer op. Daarom blijft de strook voor en achter elke turbine die er al staat leeg voor nieuwe turbines: naar beide kanten van de wind tussenruimte_na_rijen lang, en opzij de afstand binnen een rij. Ook een bestaande rij krijgt er zo geen rij achter of voor. Turbines onder VermogenGroteTurbine tellen niet als rij, en turbines buiten de stand (Punten/IsBuitenStand) ook niet."
+			: Descr = "Een patroon van StempelProcedure houdt na max_aantal_rijen_zonder_tussenruimte rijen ruimte vrij, maar het patroon van een volgende iteratie vult die ruimte weer op. Daarom telt deze toets voor elke plek van het patroon hoeveel rijen er achter elkaar komen te staan, met de turbines die er al staan en de andere plekken van het patroon erbij. Een plek in een te lange reeks valt af. Een turbine staat een rij verder als hij in de windrichting tussen AfstandNieuweRij en tussenruimte_na_rijen verder staat, en opzij hooguit de afstand binnen een rij. Turbines onder VermogenGroteTurbine tellen niet als rij, en turbines buiten de stand (Punten/IsBuitenStand) ook niet."
 			{
-				attribute<bool>      IsNietToegestaan (CompactedAdminDomain) := IsDefined(collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, poly2grid(Turbine/strook, AdminDomain)));
+				attribute<bool>      IsNietToegestaan (CompactedAdminDomain) := any(Turbine/IsNieuw && Turbine/AantalRijen > ModelParameters/Wind/max_aantal_rijen_zonder_tussenruimte, Turbine/org_rel);
 
-				parameter<Float64>   Lengte                := ModelParameters/Wind/tussenruimte_na_rijen[Float64], Descr = "Hoe ver de strook in de windrichting voor en achter de turbine reikt, in meters.";
-				parameter<Float64>   Breedte               := ='ModelParameters/Wind/AantalKeerRotordiameterBinnenRij[Float64] * Context/WindTurbineType/RotorDiameter[Float64]', Descr = "Hoe ver de strook langs de rij naar elke kant reikt, in meters: de afstand tussen twee nieuwe turbines in een rij.";
+				parameter<Float64>   Lengte                := ModelParameters/Wind/tussenruimte_na_rijen[Float64], Descr = "Tot hoe ver in de windrichting een turbine bij dezelfde reeks hoort, in meters.";
+				parameter<Float64>   AfstandNieuweRij      := ='ModelParameters/Wind/AandeelRijafstandNieuweRij * ModelParameters/Wind/AantalKeerRotordiameterTussenRijen[Float64] * Context/WindTurbineType/RotorDiameter[Float64]', Descr = "Vanaf hoe ver in de windrichting een turbine in een volgende rij staat en niet in dezelfde, in meters.";
+				parameter<Float64>   Breedte               := ='ModelParameters/Wind/AantalKeerRotordiameterBinnenRij[Float64] * Context/WindTurbineType/RotorDiameter[Float64]', Descr = "Hoe ver een turbine langs de rij naar elke kant bij dezelfde reeks hoort, in meters: de afstand tussen twee nieuwe turbines in een rij.";
+
+				parameter<String>    Patroon_name          := =ModelParameters/Wind/Windpotentie_StempelAan ? 'Results/BesteStempel_name' : 'StempelProcedure/Stempel/name[Results/StempelVanIteratie]', Descr = "Het plaatsingspatroon van deze iteratie.";
+				attribute<Bool>      IsPlekVanPatroon (CompactedAdminDomain) := ='Beschikbaar_ZonderRijen && collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, StempelProcedure/Stempels/'+Patroon_name+'/windmolen_grid/locaties_toegestanerijen/per_AdminDomain)', Descr = "Zou het patroon van deze iteratie hier een turbine kunnen zetten als de rijen niet telden?";
 
 				unit<uint8> Hoek : NrOfRows = 4
 				, Descr = "De hoeken van de strook, als richting vanaf de turbine."
 				{
-					attribute<Float64> InWindrichting : [ 1.0,  1.0, -1.0, -1.0], Descr = "Naar het noordoosten is positief: het patroon gaat uit van wind uit het zuidwesten.";
+					attribute<Bool>    IsVerreKant    : [TRUE, TRUE, FALSE, FALSE], Descr = "Ligt de hoek op Lengte van de turbine, of op AfstandNieuweRij?";
 					attribute<Float64> InRijrichting  : [ 1.0, -1.0, -1.0,  1.0], Descr = "Naar het zuidoosten is positief.";
 				}
 
-				unit<uint64> Turbine := select_with_org_rel(recollect_by_cond(AdminDomain/IsCompactedDomain, StateVoorAllocatie/Wind/Totaal >= ModelParameters/Wind/VermogenGroteTurbine))
+				unit<uint64> Turbine := select_with_org_rel(StateVoorAllocatie/Wind/Totaal >= ModelParameters/Wind/VermogenGroteTurbine || IsPlekVanPatroon)
+				, Descr = "De turbines die er al staan en de plekken van het patroon van deze iteratie."
 				{
-					attribute<rdc_meter> geometry          := AdminDomain/point[org_rel];
-					attribute<rdc_meter> strook     (poly) := points2polygon(Hoekpunt/geometry, Hoekpunt/first_rel, Hoekpunt/ordinal);
+					attribute<Bool>      IsNieuw           := IsPlekVanPatroon[org_rel];
+					attribute<rdc_meter> geometry          := AdminDomain/point[CompactedAdminDomain/AdminDomain_rel[org_rel]];
+					attribute<rdc_meter> strook     (poly) := points2polygon(Hoekpunt/geometry, Hoekpunt/first_rel, Hoekpunt/ordinal), Descr = "Waar een turbine staat die achter deze in de volgende rij van dezelfde reeks hoort. Het patroon gaat uit van wind uit het zuidwesten, dus de strook ligt ten noordoosten van de turbine.";
+					attribute<UInt32>    AantalRijen       := ='1 + RijenErvoor/'+Stap/name[Stap_laatste]+' + RijenErachter/'+Stap/name[Stap_laatste], Descr = "Hoeveel rijen staan er achter elkaar in de langste reeks met deze turbine? Naar elke kant geteld tot max_aantal_rijen_zonder_tussenruimte.";
 				}
 
 				unit<uint64> Hoekpunt := combine_uint64(Turbine, Hoek)
 				{
 					attribute<UInt32>    ordinal           := uint32(second_rel);
-					attribute<Float64>   langs_wind        := Hoek/InWindrichting[second_rel] * Lengte;
+					attribute<Float64>   langs_wind        := Hoek/IsVerreKant[second_rel] ? Lengte : AfstandNieuweRij;
 					attribute<Float64>   langs_rij         := Hoek/InRijrichting[second_rel] * Breedte;
 					attribute<rdc_meter> geometry          := Turbine/geometry[first_rel] + point_xy((langs_wind + langs_rij) / sqrt(2d), (langs_wind - langs_rij) / sqrt(2d), rdc_meter);
 				}
+
+				unit<uint32> Paar := point_in_all_polygons(Turbine/geometry, Turbine/strook), Descr = "Elk paar van een turbine (first_rel) en een turbine een rij ervoor (second_rel).";
+
+				unit<UInt32> Stap := range(uint32, 0, ModelParameters/Wind/max_aantal_rijen_zonder_tussenruimte)
+				, Descr = "Elke stap telt een rij verder; meer stappen dan max_aantal_rijen_zonder_tussenruimte veranderen het oordeel niet."
+				{
+					attribute<String>    name              := 'Stap'+string(id(.) + 1);
+					attribute<String>    VorigeErvoor      := id(.) == 0 ? 'const(0, Paar)' : 'Stap'+string(id(.))+'[Paar/second_rel]';
+					attribute<String>    VorigeErachter    := id(.) == 0 ? 'const(0, Paar)' : 'Stap'+string(id(.))+'[Paar/first_rel]';
+				}
+				parameter<Stap>      Stap_laatste          := value(ModelParameters/Wind/max_aantal_rijen_zonder_tussenruimte - 1, Stap);
+
+				container RijenErvoor   := for_each_nedv(Stap/name, 'max('+Stap/VorigeErvoor+' + 1, Paar/first_rel)'   , Turbine, UInt32), Descr = "Het aantal rijen aan de windkant van de turbine; max over een lege groep geeft 0, dus zonder rij ervoor 0.";
+				container RijenErachter := for_each_nedv(Stap/name, 'max('+Stap/VorigeErachter+' + 1, Paar/second_rel)', Turbine, UInt32), Descr = "Het aantal rijen achter de turbine, op dezelfde manier geteld.";
 			}
 		}
 		
