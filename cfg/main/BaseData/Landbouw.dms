@@ -312,6 +312,30 @@ container Landbouw : using = "Classifications/Landbouw"
 			attribute<float32> Opbrengstderving      (AdminDomain) := =/ModelParameters/OpbrengstdervingOntkoppeld ? (Decoupling_Opbrengstderving/MayReuse ? 'Read_Opbrengstderving' : 'Make_Opbrengstderving') : 'Calc_Opbrengstderving', Descr = "Wat de rest van het model leest. Met OpbrengstdervingOntkoppeld op TRUE de weggeschreven kaart zolang de fingerprint klopt en anders een nieuwe, op FALSE de afleiding zelf zonder te schrijven.
 			                                                          Decoupling_Opbrengstderving/Explanation zegt waarom de kaart wel of niet opnieuw wordt gemaakt.";
 		}
+
+		container Opbrengstdeel_Basisjaar :=
+			for_each_ne(
+				  GewasSoortYR/name
+				, GewasSoortYR/YR_bron == 'WWL_dyn' && GewasSoortYR/name != 'Gras' ? 'Opbrengstdeel_T('+quote(GewasSoortYR/name)+', '+quote(GewasSoortYR/LandbouwK)+')' : '/Templates/Leeg'
+			), Descr = "Per gewas met een WWL-derving het deel van de opbrengst zonder droogte- en natschade dat in het basisjaar gemiddeld overblijft, per bodemtak (#790). Een landelijk kental, dus alleen te gebruiken met heel Nederland als studiegebied. De waarden staan als Opbrengstdeel_Basisjaar in ModelParameters/Landbouw/per_Gewas en als Opbrengstdeel_mais in Melkvee/Grond, zodat een provincie dezelfde waarde leest; Diagnose/Landbouw/Opbrengstdeel schrijft ze uit en ChecksBasisjaar legt ze naast de parameters. Zonder gras, want Grasopbrengst_bruto en Grasopbrengst_natuurlijk in Melkvee/Grond worden als opbrengst zonder schade gelezen.";
+
+		Template Opbrengstdeel_T
+		{
+			parameter<String>   Gewas_name;
+			parameter<String>   Klasse_name;
+			//
+			attribute<Bool>     IsMais    (rdc_25m) := /Classifications/Grondgebruik/LandbouwType/name[BRPGewasType/LandbouwType_rel[/BaseData/Landbouw/BRP/BRPGewasType_rel]] == 'Mais';
+			attribute<Bool>     IsGewas   (rdc_25m) := ='/BaseData/StartState/Landgebruik/LandbouwK_rel == /Classifications/Actor/LandbouwKlasses/V/'+Klasse_name+(Gewas_name == 'Mais' ? ' && IsMais' : ''), Descr = "De basisjaarcellen van het gewas; bij snijmais de maispercelen en niet alle cellen van gg_vee, want KWIN beschrijft een maisperceel.";
+			attribute<Float32>  Derving   (rdc_25m) := ='/BaseData/Landbouw/Melkvee/Derving/'+Gewas_name, Descr = "De derving van de huidige waterhuishouding en het huidige klimaat.";
+			attribute<Bool>     Telt      (rdc_25m) := IsGewas && IsDefined(Derving) && /SourceData/Landbouw/HELP/HeeftBodem;
+			attribute<Float64>  Cellen    (/Classifications/Landbouw/Bodemtak) := sum(float64(Telt), /SourceData/Landbouw/HELP/Bodemtak_rel);
+			attribute<Float64>  Som       (/Classifications/Landbouw/Bodemtak) := sum(Telt ? 1d - float64(min_elem(Derving, 1f)) : 0d, /SourceData/Landbouw/HELP/Bodemtak_rel);
+			attribute<Float64>  Areaal_ha (/Classifications/Landbouw/Bodemtak) := Cellen * float64((rdc_25m/NrHaPerCell)[float32]);
+			attribute<Ratio>    Resultaat (/Classifications/Landbouw/Bodemtak) := value(float32(
+			                                                                     id(/Classifications/Landbouw/Bodemtak) == /Classifications/Landbouw/Bodemtak/V/Geen ? 1d
+			                                                                     : Areaal_ha >= float64(/ModelParameters/Landbouw/Opbrengstdeel_MinimumAreaal[float32]) ? Som / Cellen
+			                                                                     : sum(Som) / sum(Cellen)), Ratio);
+		}
 	}
 
 	container Melkvee
@@ -330,7 +354,7 @@ container Landbouw : using = "Classifications/Landbouw"
 		), Descr = "De opbrengstderving per gewas van de huidige waterhuishouding, zonder deep drainage (Veestapel/Derving_Levering en Derving_Klimaatanker). Een lege waarde is een cel zonder derving in de kaart en telt hieronder als volledige derving, net als in Templates/Landbouw.";
 
 		attribute<ton_ha_jaarlijks> Gras_netto (/Classifications/Landbouw/Bodemtak) := /ModelParameters/Landbouw/Melkvee/Grond/Grasopbrengst_bruto * /ModelParameters/Landbouw/Melkvee/Grond/Verlies_veld_inkuil * /ModelParameters/Landbouw/Melkvee/Grond/Verlies_beweiding * /ModelParameters/Landbouw/Melkvee/Grond/Aandeel_gras;
-		attribute<ton_ha_jaarlijks> Mais_netto (/Classifications/Landbouw/Bodemtak) := /ModelParameters/Landbouw/Melkvee/Grond/Maisopbrengst_bruto * /ModelParameters/Landbouw/Melkvee/Grond/Verlies_inkuil_mais * /ModelParameters/Landbouw/Melkvee/Grond/Aandeel_mais;
+		attribute<ton_ha_jaarlijks> Mais_netto (/Classifications/Landbouw/Bodemtak) := /ModelParameters/Landbouw/Melkvee/Grond/Maisopbrengst_bruto / /ModelParameters/Landbouw/Melkvee/Grond/Opbrengstdeel_mais * /ModelParameters/Landbouw/Melkvee/Grond/Verlies_inkuil_mais * /ModelParameters/Landbouw/Melkvee/Grond/Aandeel_mais;
 
 		attribute<ton_ha_jaarlijks> Ruwvoer_aanbod (rdc_25m) := IsGGvee
 			? Gras_netto[/SourceData/Landbouw/HELP/Bodemtak_rel] * (1f - MakeDefined(min_elem(Derving/Gras, 1f), 1f)) + Mais_netto[/SourceData/Landbouw/HELP/Bodemtak_rel] * (1f - MakeDefined(min_elem(Derving/Mais, 1f), 1f))
