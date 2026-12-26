@@ -128,11 +128,13 @@
    regels en de drempels staan in Waakhond.ps1). Zo'n stap start het script niet opnieuw: de reeks
    stopt, behalve na een meting. Geef de stap een hogere -RijPiekGB als hij echt zoveel nodig heeft,
    en hervat met -StartBij.
+   Naast het log van elke stap staat een tabel met dezelfde naam en de extensie .geheugen.tsv, met het
+   geheugen van de run en van de machine; groeit de kolom wissel_gb, dan is er geswapt (Waakhond.ps1).
 ================================================================================================
 #>
 [CmdletBinding()]
 param(
-    [string]   $Exe        = 'C:\Program Files\ObjectVision\GeoDms20.31.0.m\GeoDmsRun.exe',
+    [string]   $Exe        = 'C:\Program Files\ObjectVision\GeoDms21.0.0.m\GeoDmsRun.exe',
     [string]   $Cfg        = (Join-Path (Split-Path $PSScriptRoot -Parent) 'cfg\main.dms'),
     [string]   $LocalData  = '',
     [string]   $LogDir     = (Join-Path $PSScriptRoot 'log\runallocatie'),
@@ -375,6 +377,10 @@ function Test-Invoer {
     $eisen += ,@("BaseData\Vastgoed\BAG_$(Get-BagDatum)_History\WP5\*.mmd", 'WP5-pandtypering',            '/WriteBasedata/Generate_Run1')
     $eisen += ,@('BaseData\Grondgebruik\BBG\BBG*_25m_Modus_*.tif',      'BBG-vergridding',             '/WriteBasedata/Generate_Run2')
     $eisen += ,@('BaseData\Vastgoed\Verwervingskosten_Woningen_*.tif',  'verwervingskosten',           '/WriteBasedata/Generate_Run3')
+    if (Test-SectorActief 'Landbouw') {
+        # De geschiktheid van aardappelen leest de bouwplanaandelen (#790); het zijbestand zegt dat de telling af is.
+        $eisen += ,@('BaseData\Landbouw\BRP_AreaalPerBodemtak_*.mmd.params.txt', 'bouwplanaandelen aardappelen', '/WriteBasedata/Generate_Run2')
+    }
     # NBP en MNP alleen wanneer iets ze leest, dezelfde voorwaarden als Impl/MakeNBP en Impl/MakeMNP in
     # WriteBasedata.dms; die kijken naar alle varianten, deze toets naar de varianten van deze run.
     $bron  = Get-BeheertypeBron

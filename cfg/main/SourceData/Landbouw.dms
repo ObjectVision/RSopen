@@ -15,13 +15,14 @@
 // Onderdeel: SourceData: landbouw
 // Herkomst: data Veendikte (Deltares (25 november 2025)) BRP gewaspercelen (BRP 2025; RVO, definitieve versie)
 //   Kansenkaarten gewassen (2050; WUR (mapnaam in de code)) WWL-relatiedatabase (20260610; Deltares (Waterwijzer
-//   Landbouw)) Beregeningskaart Basisprognoses 2018 (2018; Deltares) WWL-opbrengstderving en beregening
+//   Landbouw)) Beregeningskaart Basisprognoses 2018 (2018; Deltares) Melkkoeien per gemeente (CBS StatLine 80781ned, jaargang van Telling_Jaar) WWL-opbrengstderving en beregening
 //   (leverancier na te gaan); kennis en rekenregels: volgens de wiki WWL-database, beregeningskaart en
 //   Basisprognoses 2018 van Deltares; kansenkaarten van WUR; modellen genoemd: SOMERS, WWL (Waterwijzer Landbouw)
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 container Landbouw : using = "Classifications/Landbouw"
+, Descr = "De ingelezen landbouwgegevens, zoals de gewaspercelen (BRP), de veendikte, de kansenkaarten voor gewassen, de opbrengstderving uit de Waterwijzer Landbouw, de rekenregels van SOMERS voor veen en de HELP-bodemkaart."
 {
 	attribute<Meter> Peat_thickness (rdc_25m)
 	:	Descr       = "De dikte van het veenpakket is in meter en is afkomstig van het ondergrond bestand dat met het Atlantis model gemaakt is. Dit ondergrond bestand is voor een heel groot deel (excl Flevoland) gebaseerd op geotop."
@@ -305,8 +306,8 @@ container Landbouw : using = "Classifications/Landbouw"
 	}
 
 	container Grondprijs
-	: Descr = "De gemiddelde prijs van agrarische grond per hectare per gebied van een CBS-indeling voor landbouw, voor elke sector die landbouwgrond verwerft; de eerste afnemer is de geschiktheid
-				voor zonneweides (#941). Indeling en periode staan in ModelParameters/Landbouwgrondprijs_Indeling en Landbouwgrondprijs_Periode. Het bestand is een csv met een regel per gebied en de
+	: Descr = "De gemiddelde prijs van agrarische grond per hectare per gebied van een CBS-indeling voor landbouw, voor elke sector die landbouwgrond verwerft: de geschiktheid voor zonneweides leest de prijs
+				(#941) en de grondwaarde van wonen de verhouding tot het landelijke gemiddelde (#946). Indeling en periode staan in ModelParameters/Landbouwgrondprijs_Indeling en Landbouwgrondprijs_Periode. Het bestand is een csv met een regel per gebied en de
 				kolommen statcode (de CBS-code, zoals LG01 of LB2701) en prijs_eur_ha."
 	{
 		unit<UInt32> Gebied := ='/SourceData/RegioIndelingen/CBS/Gekozen/'+/ModelParameters/Landbouwgrondprijs_Indeling, Descr = "De indeling waarop de prijzen staan, in de jaargang van ModelParameters/RegioIndelingen_CBSjaar.";
@@ -325,8 +326,32 @@ container Landbouw : using = "Classifications/Landbouw"
 		attribute<UInt32> AantalRegels    (Gebied)      := pcount(Bron/Gebied_rel), IntegrityCheck = "all(this <= 1)", Descr = "Hoeveel regels het bestand per gebied heeft; meer dan een is een dubbele regel.";
 		attribute<Eur_ha> Prijs           (Gebied)      := AantalRegels == 1 ? sum(Bron/Prijs, Bron/Gebied_rel) : null_f[Eur_ha], IntegrityCheck = "all(IsDefined(this) && this > 0[Eur_ha])", Descr = "De prijs per gebied; elk gebied van de indeling moet er een hebben, zodat geen landbouwgrond stil gratis wordt. Loopt via Gebied_rel en AantalRegels, zodat hun controles meelopen.";
 		attribute<Eur_ha> Per_AdminDomain (AdminDomain) := Prijs[Gebied/Per_AdminDomain], Descr = "De prijs van het gebied waarin de cel ligt, leeg buiten de gebieden, zoals op open water.";
+
+		attribute<Ha>      Areaal         (Gebied) := area(Gebied/geometry, meter2_f64)[Ha], IntegrityCheck = "all(this > 0[Ha])", Descr = "Het oppervlak van het gebied, het gewicht in PrijsLandelijk. De gebieden worden altijd voor heel Nederland ingelezen, ook bij een provincie als studiegebied.";
+		parameter<Eur_ha>  PrijsLandelijk          := float32(sum(float64(Prijs) * float64(Areaal)) / sum(float64(Areaal))), Descr = "De gemiddelde prijs uit het bestand, gewogen naar het oppervlak van de gebieden, zodat elk studiegebied dezelfde waarde krijgt (#946).";
+		attribute<Float32> Verhouding     (Gebied) := Prijs[float32] / PrijsLandelijk[float32], Descr = "De prijs van het gebied gedeeld door PrijsLandelijk, uit hetzelfde bestand en dus uit dezelfde periode (#946).";
 	}
 	
+	container Landbouwtelling
+	: Descr = "Melk- en kalfkoeien per gemeente uit de CBS-landbouwtelling (#789), in de jaargang van ModelParameters/Landbouw/Melkvee/Veestapel/Telling_Jaar. Het bestand staat in de repo, met een regel per gemeente en de kolommen statcode en melkkoeien."
+	{
+		unit<UInt32> Gemeente := /SourceData/RegioIndelingen/Gemeente;
+
+		unit<UInt32> Bron
+		:	StorageName     = "='%ProjDir%/data/CBS_Landbouwtelling/CBS_80781ned_melkkoeien_'+/ModelParameters/Landbouw/Melkvee/Veestapel/Telling_Jaar+'.csv'"
+		,	StorageType     = "gdal.vect"
+		,	StorageReadOnly = "True"
+		,	Source          = "CBS StatLine 80781ned, landbouwtelling in het jaar van Telling_Jaar, melk- en kalfkoeien (2 jaar en ouder) per gemeente"
+		,	url             = "https://opendata.cbs.nl/statline/#/CBS/nl/dataset/80781ned"
+		{
+			attribute<Gemeente> Gemeente_rel := rlookup(statcode, Gemeente/statcode), IntegrityCheck = "all(IsDefined(this))", Descr = "De gemeente van de regel; faalt als het bestand een code heeft die de gekozen gemeentejaargang niet kent.";
+			attribute<koe>      Koeien       := Float32(melkkoeien)[koe];
+		}
+
+		attribute<UInt32> AantalRegels (Gemeente) := pcount(Bron/Gemeente_rel), IntegrityCheck = "all(this == 1)", Descr = "Elke gemeente heeft precies een regel.";
+		attribute<koe>    Melkkoeien   (Gemeente) := AantalRegels == 1 ? sum(Bron/Koeien, Bron/Gemeente_rel) : null_f[koe], IntegrityCheck = "all(IsDefined(this)) && uint32(/ModelParameters/Landbouw/Melkvee/Veestapel/Telling_Jaar) == uint32(/ModelParameters/Model_StartYear)";
+	}
+
 	#include<SOMERS.dms>
 	#include<HELP.dms>
 

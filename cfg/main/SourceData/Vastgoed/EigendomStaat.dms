@@ -59,6 +59,42 @@ container EigendomStaat
 		attribute<pand>        Pand_rel     := point_in_polygon(geometry, pand/geometry), Descr = "ruimtelijke matching om bijbehorend BAG pand per punt te bepalen";
 	}
 	
+	container Eigendom_Ontkoppeld
+	: Descr = "De eigendomsstatus per pand van het basisjaar, een keer gemaakt uit de twee landelijke puntenbestanden en daarna teruggelezen."
+	{
+		container Calc : Descr = "Neemt per pand de meest voorkomende status van de punten in het pand, en koop als er geen punt in ligt."
+		{
+			attribute<Eigendom> Eigendom_rel (pand) := MakeDefined(Modus(EigendomStaat_Data/Eigendom_rel, EigendomStaat_Data/Pand_rel), Eigendom/V/Koop);
+		}
+
+		parameter<String> FileName    := '%LocalDataProjDir%/BaseData/Vastgoed/EigendomStaat/Eigendom_Pand_BAG'+/ModelParameters/BAG_file_date+'_'+/ModelParameters/StudyArea+'.mmd', Descr = "Het pad zonder hash; DecoupledFile_T zet de hash erin en geeft het pad door als StorageFile.";
+		parameter<String> Regel_Versie := '1', Descr = "Versiesleutel van de koppeling van de punten aan de panden, de keuze van de meest voorkomende status, en de selectie en geometrie van de panden in BAG.dms. Verander hem mee en neem dan het issue van de wijziging, anders blijft het oude bestand in gebruik.";
+		parameter<String> Fingerprint :=
+			  'rule='           + Regel_Versie
+			+ ';source_corp='   + PropValue(Corporatiebezit_Data, 'StorageName')
+			+ ';source_rent='   + PropValue(Particulierehuur_Data, 'StorageName')
+			+ ';bag_table=BAG_' + /ModelParameters/BAG_file_date + '_History'
+			+ ';start_year='    + string(/ModelParameters/Model_StartYear)
+			+ ';study_area='    + /ModelParameters/StudyArea
+			+ ';cbs_year='      + /ModelParameters/RegioIndelingen_CBSjaar
+			+ ';owner_classes=' + AsList(Eigendom/name, ',')
+		, Descr = "De twee puntenbestanden, de BAG-store en het startjaar die de panden bepalen, het studiegebied met de CBS-jaargang van zijn grens, en de eigendomsklassen. Een ander aantal panden geeft bij het lezen een fout, want een mmd moet precies op het domein passen.";
+		container Decoupling := /Templates/DecoupledFile_T(FileName, Fingerprint, 'Write/Eigendom_rel');
+
+		container Write : StorageName = "=Decoupling/StorageFile", Descr = "Schrijft de status per pand weg, zonder zijbestand; dat volgt via Make."
+		{
+			attribute<Eigendom> Eigendom_rel (pand) := Calc/Eigendom_rel;
+		}
+		container Make  : Descr = "Maakt het bestand en daarna het zijbestand. Vraag dit item en niet Write, want alleen langs deze weg ontstaat de fingerprint (#837)."
+		{
+			attribute<Eigendom> Eigendom_rel (pand) := Write/Eigendom_rel, ExplicitSuppliers = "Decoupling/Write_Fingerprint";
+		}
+		container Read  : StorageName = "=Decoupling/StorageFile", StorageReadOnly = "TRUE", Descr = "Leest het weggeschreven bestand terug.";
+
+		container Resultaat := = !/ModelParameters/BaseDataOntkoppeld ? 'Calc' : Decoupling/MayReuse ? 'Read' : 'Make'
+		, Descr = "Wat de lezers krijgen: het bestand als het er staat en de fingerprint klopt, anders opnieuw gerekend en weggeschreven.";
+	}
+
 	unit<UInt32> pand := ='SourceData/Vastgoed/BAG/PerJaar/Y'+string(ModelParameters/Model_StartYear)+'/pand'
 	, Descr = "afgeleide attributen vastgesteld per BAG pand"
 	{
@@ -73,7 +109,7 @@ container EigendomStaat
 		attribute<meter2>    VBOopp_inPand_Appartement      := ='SourceData/Vastgoed/BAG/PerJaar/Y'+string(ModelParameters/Model_StartYear)+'/pand/Oppervlaktes/VBOopp_perWP4/appartement';
 		attribute<WP2>       WP2_rel                        := ='SourceData/Vastgoed/BAG/PerJaar/Y'+string(ModelParameters/Model_StartYear)+'/pand/WP2_rel';
 		attribute<WP4>       WP4_rel                        := ='SourceData/Vastgoed/BAG/PerJaar/Y'+string(ModelParameters/Model_StartYear)+'/pand/WP4_rel';
-		attribute<Eigendom>  Eigendom_rel                   := MakeDefined(Modus(EigendomStaat_Data/Eigendom_rel, EigendomStaat_Data/Pand_rel), Eigendom/V/Koop), Descr = "eigendomstatus wordt afgeleid van gekoppelde puntattributen, uitgaande van meest voorkomende status. Indien onbekend wordt koop verondersteld.";
+		attribute<Eigendom>  Eigendom_rel                   := Eigendom_Ontkoppeld/Resultaat/Eigendom_rel, Descr = "eigendomstatus wordt afgeleid van gekoppelde puntattributen, uitgaande van meest voorkomende status. Indien onbekend wordt koop verondersteld.";
 		attribute<Bool>      Is_VS_pand                     := Eigendom_rel != Eigendom/V/WoonCorp;
 
 		attribute<WP2>       WP2_rel_woningtelling          := MakeDefined(WP2_rel, count_vbo_pand_woon > 1 ? Classifications/Vastgoed/WP2/V/meergezins : Classifications/Vastgoed/WP2/V/eengezins), Descr = "WP2 typering tbv de woningtelling: valt terug op meergezins (>1 woon-vbo) of eengezins (1 woon-vbo) voor panden met woon-vbo's maar zonder WP5 typering, zodat hun woningen niet uit de stand vallen. Voor panden zonder woon-vbo's is de fallback irrelevant (telling is daar 0).";

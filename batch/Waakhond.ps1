@@ -1,6 +1,7 @@
 <#
 ================================================================================================
- Waakhond.ps1: GeoDmsRun starten met een plek in de gedeelde rij, een waakhond op voortgang en een geheugenrem
+ Waakhond.ps1: GeoDmsRun starten met een plek in de gedeelde rij, een waakhond op voortgang, een geheugenrem en een
+ geheugenlog
 ================================================================================================
 
  Wordt ingelezen door RunAllocatie.ps1, RunIndicatoren.ps1 en ToetsOplevering.ps1 (. .\Waakhond.ps1) en levert de
@@ -66,6 +67,18 @@
  voor landelijke runs dus een pagefile met een vaste grootte. RunAllocatie.ps1 en RunIndicatoren.ps1 zetten de
  grens bij hun start in het log.
 
+ HET GEHEUGENLOG
+ Naast het log van een stap komt een tabel met dezelfde naam en de extensie .geheugen.tsv, met elke
+ GeheugenMeetSeconden seconden een regel. Daaraan is te zien of een run swapt: dan groeit wissel_gb, het gebruik van
+ het wisselbestand. De kolommen, in GB:
+   - eigen_gb en werkgeheugen_gb: wat de GeoDmsRun heeft vastgelegd en wat daarvan in het fysieke geheugen staat;
+   - vrij_gb, commit_gb en wissel_gb: het vrije fysieke geheugen, de commit en het wisselbestand van de hele machine;
+   - ingelezen_gb en weggeschreven_gb: de pagina's die Windows sinds het begin van de stap van schijf haalde en naar
+     schijf schreef. Ingelezen telt ook gewone bestanden mee die GeoDMS in het geheugen afbeeldt, zoals een mmd, en
+     zegt op zichzelf dus niet dat er geswapt wordt.
+ De vijf laatste kolommen gelden voor de machine: loopt er een andere run naast, dan telt die mee. Na afloop zet
+ Invoke-GeoDmsRun de uitersten in een regel op het scherm. Een meting die niet lukt, laat de run met rust.
+
  DE LOCALDATA
  Test-LocalData stopt een script voor zijn eerste GeoDmsRun als -LocalData een andere map is dan die waar GeoDMS
  schrijft; Get-GeoDmsLocalData leidt die map af zoals GeoDMS dat doet (ObjectVision/RSopen#911).
@@ -94,6 +107,8 @@ $RijMeldMinuten  = 15
 $RijRemFactor        = 1.25
 $RijMaxCommitAandeel = 540 / 616
 $RijRemMeetSeconden  = 5
+# Hoe vaak het geheugenlog een regel krijgt (zie de kop), in seconden; een veelvoud van RijRemMeetSeconden.
+$GeheugenMeetSeconden = 15
 
 # Een eigen keten die dit bestand inleest zonder Write-Regel te kennen, krijgt dezelfde vorm als de scripts.
 if (-not (Get-Command Write-Regel -CommandType Function -ErrorAction SilentlyContinue)) {
@@ -349,6 +364,60 @@ function Test-RijRem {
         $commitGB, $machine.GrensGB, $machine.LimietGB, $eigenGB, $piekGB, $plaats, $naast, $Proces.Id)
 }
 
+function Get-GeheugenMeting([Diagnostics.Process]$Proces) {
+    # Een meting voor het geheugenlog (zie de kop), in GB; de pagina's tellen vanaf de start van Windows. Geeft niets terug
+    # als het proces net weg is of Windows een waarde niet geeft.
+    try {
+        $Proces.Refresh()
+        $eigen = $Proces.PrivateMemorySize64 / 1GB
+        $werk  = $Proces.WorkingSet64 / 1GB
+        $os    = Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory, TotalVirtualMemorySize, FreeVirtualMemory -ErrorAction Stop
+        $pag   = Get-CimInstance Win32_PerfRawData_PerfOS_Memory -Property PagesInputPersec, PagesOutputPersec -ErrorAction Stop
+        # Zonder wisselbestand geeft Windows hier niets, en is de som nul.
+        $wis   = (Get-CimInstance Win32_PageFileUsage -Property CurrentUsage -ErrorAction Stop | Measure-Object CurrentUsage -Sum).Sum
+    } catch { return $null }
+    return [pscustomobject]@{
+        Tijd         = Get-Date
+        Eigen        = $eigen
+        Werkgeheugen = $werk
+        Vrij         = $os.FreePhysicalMemory / 1MB
+        Commit       = ($os.TotalVirtualMemorySize - $os.FreeVirtualMemory) / 1MB
+        Wissel       = [double]$wis / 1KB
+        Ingelezen    = $pag.PagesInputPersec * 4KB / 1GB
+        Weggeschreven = $pag.PagesOutputPersec * 4KB / 1GB
+    }
+}
+
+function Add-GeheugenRegel([Diagnostics.Process]$Proces, [hashtable]$Staat) {
+    # Meet een keer, zet de regel in het geheugenlog en houdt de uitersten bij voor Format-Geheugen. Staat begint met
+    # Bestand en een lege Eerste; de eerste meting maakt het bestand opnieuw aan en is het nulpunt van de pagina's.
+    $m = Get-GeheugenMeting $Proces
+    if (-not $m) { return }
+    if (-not $Staat.Eerste) {
+        $Staat.Eerste = $m
+        $Staat.EigenMax = $m.Eigen; $Staat.VrijMin = $m.Vrij; $Staat.WisselMax = $m.Wissel
+        try { [IO.File]::WriteAllText($Staat.Bestand, "tijd`teigen_gb`twerkgeheugen_gb`tvrij_gb`tcommit_gb`twissel_gb`tingelezen_gb`tweggeschreven_gb`r`n") } catch { }
+    }
+    $Staat.EigenMax  = [math]::Max($Staat.EigenMax, $m.Eigen)
+    $Staat.VrijMin   = [math]::Min($Staat.VrijMin, $m.Vrij)
+    $Staat.WisselMax = [math]::Max($Staat.WisselMax, $m.Wissel)
+    # Windows telt de pagina's in 32 bits en begint na 2^32 pagina's, 16 TB, weer bij nul.
+    $omslag = 4GB * 4KB / 1GB
+    $in  = $m.Ingelezen     - $Staat.Eerste.Ingelezen;     if ($in  -lt 0) { $in  += $omslag }
+    $uit = $m.Weggeschreven - $Staat.Eerste.Weggeschreven; if ($uit -lt 0) { $uit += $omslag }
+    # Een punt als decimaalteken, los van de taal van Windows, zodat elk programma de tabel leest.
+    $regel = [string]::Format([cultureinfo]::InvariantCulture, "{0:yyyy-MM-dd HH:mm:ss}`t{1:F2}`t{2:F2}`t{3:F2}`t{4:F2}`t{5:F2}`t{6:F2}`t{7:F2}`r`n",
+        $m.Tijd, $m.Eigen, $m.Werkgeheugen, $m.Vrij, $m.Commit, $m.Wissel, $in, $uit)
+    try { [IO.File]::AppendAllText($Staat.Bestand, $regel) } catch { }
+}
+
+function Format-Geheugen([hashtable]$Staat) {
+    # De uitersten van het geheugenlog in een regel voor het scherm, of leeg als er niets gemeten is.
+    if (-not $Staat.Eerste) { return '' }
+    return ("geheugen  : {0:N1} GB eigen op de piek; de machine had minstens {1:N1} GB vrij en het wisselbestand ging van {2:N1} naar hooguit {3:N1} GB" -f
+        $Staat.EigenMax, $Staat.VrijMin, $Staat.Eerste.Wissel, $Staat.WisselMax)
+}
+
 function Invoke-GeoDmsRun {
     # Vraagt een plek in de gedeelde rij, start GeoDmsRun met de gegeven argumenten zodra hij past, en wacht tot hij klaar
     # is, vastloopt of door de geheugenrem gestopt wordt. Geeft een object terug met Code (de exitcode), Reden (leeg, of
@@ -395,6 +464,10 @@ function Invoke-GeoDmsRun {
         $vorigeCpu = 0
         $vorigeThreads = @{}
         $remStaat = @{ Gemeld = $null }
+        # Het geheugenlog staat naast het log van de stap; de eerste regel is van vlak na de start.
+        $geheugen = @{ Eerste = $null; Bestand = $(if ($Log) { [IO.Path]::ChangeExtension($Log, '.geheugen.tsv') } else { '' }) }
+        $geheugenKlok = [Diagnostics.Stopwatch]::StartNew()
+        if ($geheugen.Bestand) { Add-GeheugenRegel $p $geheugen }
         # De rem meet elke RijRemMeetSeconden, de waakhond elke WaakhondMeetSeconden.
         $waakhondKlok = [Diagnostics.Stopwatch]::StartNew()
         while (-not $p.WaitForExit($RijRemMeetSeconden * 1000)) {
@@ -402,8 +475,13 @@ function Invoke-GeoDmsRun {
             if ($rem) {
                 $reden = $rem
                 $gestopt = 'geheugen'
+                if ($geheugen.Bestand) { Add-GeheugenRegel $p $geheugen }
                 try { $p.Kill() } catch { }
                 break
+            }
+            if ($geheugen.Bestand -and $geheugenKlok.Elapsed.TotalSeconds -ge $GeheugenMeetSeconden) {
+                $geheugenKlok.Restart()
+                Add-GeheugenRegel $p $geheugen
             }
             if ($waakhondKlok.Elapsed.TotalSeconds -lt $WaakhondMeetSeconden) { continue }
             $periode = $waakhondKlok.Elapsed.TotalSeconds
@@ -443,11 +521,14 @@ function Invoke-GeoDmsRun {
                 } catch { }
                 $reden = ("vastgelopen: {0:N0} minuten zonder loggroei, I/O of paginafouten; {1} van {2} threads bezig en {3:N1} kernen in gebruik in de laatste minuut; laatste voortgang: {4}; PID {5} gestopt door de waakhond" -f $stil, $threadsBezig, $nuThreads.Count, $cpuKernen, $laatste.Trim(), $p.Id)
                 $gestopt = 'vastgelopen'
+                if ($geheugen.Bestand) { Add-GeheugenRegel $p $geheugen }
                 $p.Kill()
                 break
             }
         }
         $p.WaitForExit()
+        $samenvatting = Format-Geheugen $geheugen
+        if ($samenvatting) { Write-Regel $samenvatting }
     } finally {
         # De plek vrijgeven, ook als het script hier wordt afgebroken. Lukt dat niet, dan ruimt de rij de claim op zodra de
         # GeoDmsRun weg is.
