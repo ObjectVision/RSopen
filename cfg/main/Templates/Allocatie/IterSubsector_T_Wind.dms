@@ -48,7 +48,7 @@ Template IterSubsector_T_Wind
 	{
 		attribute<Bool>    Beschikbaar_src                     := = 'ThisVariantData/PotentieleState/'+Zichtjaar_name+'/per_SectorxSubsectoren/'+Subsector_pathname+'/IsBeschikbaar_zichtjaar && !/Classifications/Actor/Sector/xSubsector/LegtCelVast[StateVoorAllocatie/SubSector_rel]', Descr = "Is de cel potentieel beschikbaar voor deze subsector in dit zichtjaar, en ligt zij nog niet vast door een eerdere allocatie? Een landbouwlabel legt niet vast, zie de vlag LegtCelVast en #803.";
 		attribute<Bool>    IsNietToegestaan_Dynamisch_PrevSectorAllocRegios := =Context/ThisSectorAllocRegio/name+'/Restricties_Dynamisch_Wind/IsNietToegestaan_Dynamisch', Descr = "Is er in een voorgaande sector alloc regio iets gealloceerd waardoor er nu geen wind meer toegestaan is?";
-		attribute<Bool>    IsNietToegestaan_Dynamisch_PrevIter := Restricties_Dynamisch/Bestaande_turbines/IsNietToegestaan, Descr = "Is er in een voorgaande iteratie iets gealloceerd waardoor er nu geen wind meer toegestaan is?";
+		attribute<Bool>    IsNietToegestaan_Dynamisch_PrevIter := Restricties_Dynamisch/Bestaande_turbines/IsNietToegestaan || Restricties_Dynamisch/Tussenruimte_rijen/IsNietToegestaan, Descr = "Is er in een voorgaande iteratie iets gealloceerd waardoor er nu geen wind meer toegestaan is?";
 		attribute<Bool>    Beschikbaar                         := Beschikbaar_src && !IsNietToegestaan_Dynamisch_PrevSectorAllocRegios && !IsNietToegestaan_Dynamisch_PrevIter, Descr = "Is de cel beschikbaar voor allocatie in deze iteratie?";
 		
 		container Restricties_Dynamisch
@@ -60,13 +60,44 @@ Template IterSubsector_T_Wind
 				
 				unit<uint64> WindCellen := select_with_org_rel(recollect_by_cond(AdminDomain/IsCompactedDomain, StateVoorAllocatie/Wind/Totaal > 0f))
 				{
-					attribute<rdc_meter> geometry          := org_rel[rdc_meter];
+					attribute<rdc_meter> geometry          := AdminDomain/point[org_rel], Descr = "Het midden van de cel met de turbine; org_rel[rdc_meter] geeft de hoek.";
 					attribute<Meter>     Ashoogte          := recollect_by_cond(AdminDomain/IsCompactedDomain, StateVoorAllocatie/Wind/Ashoogte)[org_rel];
 					attribute<Meter>     Rotordiameter     := recollect_by_cond(AdminDomain/IsCompactedDomain, StateVoorAllocatie/Wind/Rotordiameter)[org_rel];
 					attribute<Meter>     MaxWerpAfstandNom := recollect_by_cond(AdminDomain/IsCompactedDomain, StateVoorAllocatie/Wind/MaxWerpAfstandNom)[org_rel];
 					
 					attribute<float64>   buffer_size       := MakeDefined(ModelParameters/Wind/AantalKeerWerpafstandRestrictieHuidigeTurbines[float64] * RotorDiameter[float64], ModelParameters/Wind/AantalKeerWerpafstandRestrictieHuidigeTurbines[float64] * Ashoogte[float64]);
 					attribute<rdc_meter> buffer     (poly) := bg_buffer_point(geometry, buffer_size, 16b), Descr = "Buffer rond bestaande turbines, waarbinnen geen nieuwe turbines geplaatst mogen worden.";
+				}
+			}
+
+			// hooguit max_aantal_rijen_zonder_tussenruimte rijen achter elkaar --> voor en achter een staande turbine blijft de tussenruimte vrij
+			container Tussenruimte_rijen
+			: Descr = "Een patroon van StempelProcedure houdt na max_aantal_rijen_zonder_tussenruimte rijen ruimte vrij, maar het patroon van een volgende iteratie vult die ruimte weer op. Daarom blijft de strook voor en achter elke turbine die er al staat leeg voor nieuwe turbines: naar beide kanten van de wind tussenruimte_na_rijen lang, en opzij de afstand binnen een rij. Ook een bestaande rij krijgt er zo geen rij achter of voor. Turbines onder VermogenGroteTurbine tellen niet als rij, en turbines buiten de stand (Punten/IsBuitenStand) ook niet."
+			{
+				attribute<bool>      IsNietToegestaan (CompactedAdminDomain) := IsDefined(collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, poly2grid(Turbine/strook, AdminDomain)));
+
+				parameter<Float64>   Lengte                := ModelParameters/Wind/tussenruimte_na_rijen[Float64], Descr = "Hoe ver de strook in de windrichting voor en achter de turbine reikt, in meters.";
+				parameter<Float64>   Breedte               := ='ModelParameters/Wind/AantalKeerRotordiameterBinnenRij[Float64] * Context/WindTurbineType/RotorDiameter[Float64]', Descr = "Hoe ver de strook langs de rij naar elke kant reikt, in meters: de afstand tussen twee nieuwe turbines in een rij.";
+
+				unit<uint8> Hoek : NrOfRows = 4
+				, Descr = "De hoeken van de strook, als richting vanaf de turbine."
+				{
+					attribute<Float64> InWindrichting : [ 1.0,  1.0, -1.0, -1.0], Descr = "Naar het noordoosten is positief: het patroon gaat uit van wind uit het zuidwesten.";
+					attribute<Float64> InRijrichting  : [ 1.0, -1.0, -1.0,  1.0], Descr = "Naar het zuidoosten is positief.";
+				}
+
+				unit<uint64> Turbine := select_with_org_rel(recollect_by_cond(AdminDomain/IsCompactedDomain, StateVoorAllocatie/Wind/Totaal >= ModelParameters/Wind/VermogenGroteTurbine))
+				{
+					attribute<rdc_meter> geometry          := AdminDomain/point[org_rel];
+					attribute<rdc_meter> strook     (poly) := points2polygon(Hoekpunt/geometry, Hoekpunt/first_rel, Hoekpunt/ordinal);
+				}
+
+				unit<uint64> Hoekpunt := combine_uint64(Turbine, Hoek)
+				{
+					attribute<UInt32>    ordinal           := uint32(second_rel);
+					attribute<Float64>   langs_wind        := Hoek/InWindrichting[second_rel] * Lengte;
+					attribute<Float64>   langs_rij         := Hoek/InRijrichting[second_rel] * Breedte;
+					attribute<rdc_meter> geometry          := Turbine/geometry[first_rel] + point_xy((langs_wind + langs_rij) / sqrt(2d), (langs_wind - langs_rij) / sqrt(2d), rdc_meter);
 				}
 			}
 		}
