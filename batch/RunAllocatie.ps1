@@ -128,11 +128,13 @@
    regels en de drempels staan in Waakhond.ps1). Zo'n stap start het script niet opnieuw: de reeks
    stopt, behalve na een meting. Geef de stap een hogere -RijPiekGB als hij echt zoveel nodig heeft,
    en hervat met -StartBij.
+   Naast het log van elke stap staat een tabel met dezelfde naam en de extensie .geheugen.tsv, met het
+   geheugen van de run en van de machine; groeit de kolom wissel_gb, dan is er geswapt (Waakhond.ps1).
 ================================================================================================
 #>
 [CmdletBinding()]
 param(
-    [string]   $Exe        = 'C:\Program Files\ObjectVision\GeoDms20.31.0.m\GeoDmsRun.exe',
+    [string]   $Exe        = 'C:\Program Files\ObjectVision\GeoDms21.0.0.m\GeoDmsRun.exe',
     [string]   $Cfg        = (Join-Path (Split-Path $PSScriptRoot -Parent) 'cfg\main.dms'),
     [string]   $LocalData  = '',
     [string]   $LogDir     = (Join-Path $PSScriptRoot 'log\runallocatie'),
