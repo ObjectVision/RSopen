@@ -8,7 +8,8 @@
 // Contactpersoon/ontwikkelaar Deltares: Bart Rijken (bart.rijken@deltares.nl)
 //
 // Wat het model afleidt uit de landbouwbronnen die SourceData/Landbouw inleest (#440): de gerasterde gewascode
-// uit de BRP en de opbrengstdervingskaarten van de WWL-gewassen.
+// uit de BRP en de opbrengstdervingskaarten van de WWL-gewassen. Ook de verdeling van de melkkoeien (CBS 80781ned) over de
+// cellen (#789).
 //
 // Onderdeel: BaseData: grondgebruik, water en landbouw
 // Herkomst: data via SourceData/Bodem, SourceData/Landbouw, SourceData/Water; kennis en rekenregels: afleidingen
@@ -17,7 +18,7 @@
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 container Landbouw : using = "Classifications/Landbouw"
-, Descr = "De afleidingen uit de landbouwbronnen die als ontkoppeld bestand in LocalData staan: de gewascode uit de BRP op 25 meter en de opbrengstderving per levering, klimaatanker en gewas. Het inlezen staat in SourceData/Landbouw (#440)."
+, Descr = "De afleidingen uit de landbouwbronnen die als ontkoppeld bestand in LocalData staan: de gewascode uit de BRP op 25 meter en de opbrengstderving per levering, klimaatanker en gewas. Het inlezen staat in SourceData/Landbouw (#440). De container Melkvee schrijft niets en verdeelt de CBS-koeien over de cellen (#789)."
 {
 	container BRP
 	: Descr = "De gewascode per cel van 25 meter uit de percelen van de Basisregistratie Gewaspercelen die SourceData/Landbouw/BRP inleest (#751, #440)."
@@ -311,5 +312,41 @@ container Landbouw : using = "Classifications/Landbouw"
 			attribute<float32> Opbrengstderving      (AdminDomain) := =/ModelParameters/OpbrengstdervingOntkoppeld ? (Decoupling_Opbrengstderving/MayReuse ? 'Read_Opbrengstderving' : 'Make_Opbrengstderving') : 'Calc_Opbrengstderving', Descr = "Wat de rest van het model leest. Met OpbrengstdervingOntkoppeld op TRUE de weggeschreven kaart zolang de fingerprint klopt en anders een nieuwe, op FALSE de afleiding zelf zonder te schrijven.
 			                                                          Decoupling_Opbrengstderving/Explanation zegt waarom de kaart wel of niet opnieuw wordt gemaakt.";
 		}
+	}
+
+	container Melkvee
+	: Descr = "De melk- en kalfkoeien van het basisjaar per cel (#789): de CBS-telling per gemeente verdeeld over de cellen met productiegrasland en voedergewas (klasse gg_vee) naar rato van de draagkracht,
+				het eigen ruwvoer na derving gedeeld door de ruwvoerbehoefte per koe. Voedt de indicator Melkveehouderij, niet de geschiktheid of de allocatie."
+	{
+		unit<UInt32> Gemeente := /SourceData/RegioIndelingen/Gemeente;
+
+		attribute<Bool> IsGGvee (rdc_25m) := /BaseData/StartState/Landgebruik/LandbouwK_rel == /Classifications/Actor/LandbouwKlasses/V/GG_vee;
+
+		container Derving := for_each_nedv(
+			  /SourceData/Landbouw/Yield_Reduction/WWL_relatie_database/WWL_Gewassen/GeneriekeNaam
+			, '/BaseData/Landbouw/Yield_Reduction/OpbrengstenDerving_Dynamisch/'+/ModelParameters/Landbouw/Melkvee/Veestapel/Derving_Levering+'/'+/ModelParameters/Landbouw/Melkvee/Veestapel/Derving_Klimaatanker+'/'+/SourceData/Landbouw/Yield_Reduction/WWL_relatie_database/WWL_Gewassen/name+'/OpbrengstDerving'
+			, rdc_25m
+			, float32
+		), Descr = "De opbrengstderving per gewas van de huidige waterhuishouding, zonder deep drainage (Veestapel/Derving_Levering en Derving_Klimaatanker). Een lege waarde is een cel zonder derving in de kaart en telt hieronder als volledige derving, net als in Templates/Landbouw.";
+
+		attribute<ton_ha_jaarlijks> Gras_netto (/Classifications/Landbouw/Bodemtak) := /ModelParameters/Landbouw/Melkvee/Grond/Grasopbrengst_bruto * /ModelParameters/Landbouw/Melkvee/Grond/Verlies_veld_inkuil * /ModelParameters/Landbouw/Melkvee/Grond/Verlies_beweiding * /ModelParameters/Landbouw/Melkvee/Grond/Aandeel_gras;
+		attribute<ton_ha_jaarlijks> Mais_netto (/Classifications/Landbouw/Bodemtak) := /ModelParameters/Landbouw/Melkvee/Grond/Maisopbrengst_bruto * /ModelParameters/Landbouw/Melkvee/Grond/Verlies_inkuil_mais * /ModelParameters/Landbouw/Melkvee/Grond/Aandeel_mais;
+
+		attribute<ton_ha_jaarlijks> Ruwvoer_aanbod (rdc_25m) := IsGGvee
+			? Gras_netto[/SourceData/Landbouw/HELP/Bodemtak_rel] * (1f - MakeDefined(min_elem(Derving/Gras, 1f), 1f)) + Mais_netto[/SourceData/Landbouw/HELP/Bodemtak_rel] * (1f - MakeDefined(min_elem(Derving/Mais, 1f), 1f))
+			: 0[ton_ha_jaarlijks], Descr = "Het eigen ruwvoer per hectare na derving, nul buiten gg_vee.";
+
+		attribute<koe>     Draagkracht        (rdc_25m)  := ((Ruwvoer_aanbod / /ModelParameters/Landbouw/Melkvee/Dier/Ruwvoer_per_koe)[float32] * (rdc_25m/NrHaPerCell)[float32])[koe], Descr = "Het aantal koeien dat het eigen ruwvoer van de cel voert.";
+		attribute<koe>     Draagkracht_PerGem (Gemeente) := sum(Draagkracht, Gemeente/Per_AdminDomain_Fijn);
+		attribute<Bool>    InStudiegebied     (Gemeente) := IsDefined(point_in_polygon(centroid_or_mid(Gemeente/geometry), /Geography/rdc_meter/geometry));
+		attribute<koe>     Koeien_CBS         (Gemeente) := InStudiegebied ? /SourceData/Landbouw/Landbouwtelling/Melkkoeien : 0[koe], Descr = "De CBS-telling van de gemeenten in het studiegebied, nul daarbuiten.";
+		attribute<Float32> IJkfactor          (Gemeente) := Draagkracht_PerGem > 0[koe] ? Koeien_CBS / Draagkracht_PerGem : 0f, Descr = "CBS-koeien gedeeld door de draagkracht van de gemeente. Boven 1 staan er meer koeien dan het eigen land voert.";
+		attribute<Float32> IJkfactor_Cel      (rdc_25m)  := MakeDefined(IJkfactor[Gemeente/Per_AdminDomain_Fijn], 0f);
+		attribute<koe>     Koeien_Basisjaar   (rdc_25m)  := IJkfactor_Cel * Draagkracht, Descr = "De melk- en kalfkoeien van het basisjaar per cel. Koeien van een gemeente zonder draagkracht vallen weg; ChecksBasisjaar toetst het totaal tegen CBS.";
+
+		parameter<UInt32>  Gemeenten_BovenSignaal      := sum(uint32(IJkfactor > /ModelParameters/Landbouw/Melkvee/Veestapel/IJkfactor_Signaal)), Descr = "Het aantal gemeenten waar de ijkfactor boven Veestapel/IJkfactor_Signaal ligt.";
+		parameter<UInt32>  Gemeenten_ZonderDraagkracht := sum(uint32(Koeien_CBS > 0[koe] && Draagkracht_PerGem <= 0[koe])), Descr = "Gemeenten met koeien in de telling en geen gg_vee-cel die er een kan voeren.";
+		parameter<UInt32>  Cellen_ZonderDerving        := sum(uint32(IsGGvee && (IsNull(Derving/Gras) || (IsNull(Derving/Mais) && /ModelParameters/Landbouw/Melkvee/Grond/Aandeel_mais[/SourceData/Landbouw/HELP/Bodemtak_rel] > 0[Ratio])))), Descr = "gg_vee-cellen waar de dervingskaart van gras of van snijmais (waar mais in het bouwplan zit) leeg is; die tellen als volledige derving.";
+		parameter<UInt32>  Cellen_ZonderBodem          := sum(uint32(IsGGvee && !/SourceData/Landbouw/HELP/HeeftBodem)), Descr = "gg_vee-cellen zonder bodemcode; die hebben geen draagkracht en dus geen koeien.";
 	}
 }
