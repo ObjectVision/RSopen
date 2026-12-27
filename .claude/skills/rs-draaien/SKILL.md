@@ -305,14 +305,14 @@ Een batch die je vanuit een Claude-sessie start met `Start-Process` of als achte
 Start een reeks daarom via WMI, zodat het proces onder `WmiPrvSE.exe` hangt en niet onder de sessie:
 
 ```powershell
-$pw = (Get-Command pwsh.exe).Source
+$pw = "$PSHOME\pwsh.exe"
 $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
   CommandLine      = "`"$pw`" -NoProfile -ExecutionPolicy Bypass -File `"<pad>\hervat.ps1`""
   CurrentDirectory = '<werkkopie>'
 }
 ```
 
-Gebruik pwsh 7 en niet `powershell.exe`. `RunAllocatie.ps1` zet `$ErrorActionPreference = 'Stop'` en roept GeoDmsRun voor de zichtjaren aan met `2>&1`; onder Windows PowerShell 5.1 wordt dan de eerste regel die GeoDmsRun naar stderr schrijft, zoals een gdal-fout, een afbrekende fout. Het script stopt, schiet GeoDmsRun af en schrijft geen MISLUKT en geen regel in `status.tsv`, zodat het eruitziet als een harde kill van buitenaf (2026-09-23). Geef het volle pad mee: WMI zoekt op zijn eigen PATH, en zonder pad geeft `Create` ReturnValue 9.
+Gebruik pwsh 7 en niet `powershell.exe`. `RunAllocatie.ps1` zet `$ErrorActionPreference = 'Stop'` en roept GeoDmsRun voor de zichtjaren aan met `2>&1`; onder Windows PowerShell 5.1 wordt dan de eerste regel die GeoDmsRun naar stderr schrijft, zoals een gdal-fout, een afbrekende fout. Het script stopt, schiet GeoDmsRun af en schrijft geen MISLUKT en geen regel in `status.tsv`, zodat het eruitziet als een harde kill van buitenaf (2026-09-23). Geef het volle pad mee: WMI zoekt op zijn eigen PATH, en zonder pad geeft `Create` ReturnValue 9. Neem het pad uit `$PSHOME`: `(Get-Command pwsh.exe).Source` kan naar de koppeling onder `WindowsApps` wijzen, en daarmee geeft `Create` ReturnValue 8 (2026-12-26).
 
 Zet de aanroep van `RunAllocatie.ps1` met een `*>`-omleiding naar een consolelog in dat startscript, want `Win32_Process.Create` heeft geen uitvoerkanaal, en zet er een try/catch omheen die de melding naar hetzelfde log schrijft. Controleer daarna dat de `ParentProcessId` van het nieuwe proces bij `WmiPrvSE.exe` hoort. Hetzelfde geldt voor alles wat langer moet leven dan de sessie: een generatiestap van een uur, een reeks diagnoses.
 

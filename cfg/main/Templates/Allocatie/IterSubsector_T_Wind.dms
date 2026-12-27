@@ -42,6 +42,7 @@ Template IterSubsector_T_Wind
 	parameter<String> TredeContainer            := PlancapaciteitVervallen ? 'SectorxSubsectoren_ZonderPlancapaciteit' : 'SectorxSubsectoren', Descr = "Welke van de twee trede-opbouwen dit zichtjaar gebruikt (#739), dezelfde keuze als in IterSubsector_T.";
 	
 	parameter<Bool>   IsOpschalingsiteratie     := UInt8(Context/ThisIter/id) < /ModelParameters/Wind/NrOfIters_Opschaling, Descr = "Zet deze iteratie alleen turbines op de plek van een turbine die groter terug mag komen? Zie ModelParameters/Wind/NrOfIters_Opschaling.";
+	parameter<Bool>   IsLijniteratie            := !IsOpschalingsiteratie && UInt8(Context/ThisIter/id) < /ModelParameters/Wind/NrOfIters_Opschaling + /ModelParameters/Wind/NrOfIters_Lijn, Descr = "Zet deze iteratie alleen turbines neer waar er minstens drie naast elkaar in een rij passen? Zie ModelParameters/Wind/NrOfIters_Lijn.";
 	
 	unit<UInt32>      TredeK                    := = TredePad+'/'+TredeContainer+'/'+Subsector_pathname+'/impl/Klasse';
 	
@@ -50,57 +51,26 @@ Template IterSubsector_T_Wind
 	{
 		attribute<Bool>    Beschikbaar_src                     := = 'ThisVariantData/PotentieleState/'+Zichtjaar_name+'/per_SectorxSubsectoren/'+Subsector_pathname+'/IsBeschikbaar_zichtjaar && !/Classifications/Actor/Sector/xSubsector/LegtCelVast[StateVoorAllocatie/SubSector_rel]', Descr = "Is de cel potentieel beschikbaar voor deze subsector in dit zichtjaar, en ligt zij nog niet vast door een eerdere allocatie? Een landbouwlabel legt niet vast, zie de vlag LegtCelVast en #803.";
 		attribute<Bool>    IsNietToegestaan_Dynamisch_PrevSectorAllocRegios := =Context/ThisSectorAllocRegio/name+'/Restricties_Dynamisch_Wind/IsNietToegestaan_Dynamisch', Descr = "Is er in een voorgaande sector alloc regio iets gealloceerd waardoor er nu geen wind meer toegestaan is?";
-		attribute<Bool>    IsNietToegestaan_Dynamisch_PrevIter := Restricties_Dynamisch/Bestaande_turbines/IsNietToegestaan || Restricties_Dynamisch/Tussenruimte_rijen/IsNietToegestaan, Descr = "Is er in een voorgaande iteratie iets gealloceerd waardoor er nu geen wind meer toegestaan is?";
-		attribute<Bool>    IsPlekVanDezeIteratie               := =IsOpschalingsiteratie ? 'collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, ThisVariantData/Trede/src/BinnenOpschalingWind)' : 'const(TRUE, CompactedAdminDomain)', Descr = "Mag deze iteratie op de cel een turbine zetten? In een opschalingsiteratie alleen op de oude plekken, daarna overal.";
-		attribute<Bool>    Beschikbaar                         := Beschikbaar_src && IsPlekVanDezeIteratie && !IsNietToegestaan_Dynamisch_PrevSectorAllocRegios && !IsNietToegestaan_Dynamisch_PrevIter, Descr = "Is de cel beschikbaar voor allocatie in deze iteratie?";
+		attribute<Bool>    IsNietToegestaan_Dynamisch_PrevIter := Restricties_Dynamisch/Bestaande_turbines/IsNietToegestaan, Descr = "Is er in een voorgaande iteratie iets gealloceerd waardoor er nu geen wind meer toegestaan is?";
+		attribute<Bool>    Beschikbaar                         := Beschikbaar_src && !IsNietToegestaan_Dynamisch_PrevSectorAllocRegios && !IsNietToegestaan_Dynamisch_PrevIter, Descr = "Is de cel beschikbaar voor allocatie in deze iteratie?";
 		
 		container Restricties_Dynamisch
 		{
-			// 4.  bestaande turbines --> afstand = 4 * rotordiameter
+			// 4.  bestaande turbines --> afstand naar de windrichting, zie Templates/Allocatie/Buffer_Turbine_T
 			container Bestaande_turbines
 			{
 				attribute<bool>      IsNietToegestaan (CompactedAdminDomain) := IsDefined(collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, poly2grid(WindCellen/buffer, AdminDomain)));
 				
-				unit<uint64> WindCellen := select_with_org_rel(recollect_by_cond(AdminDomain/IsCompactedDomain, StateVoorAllocatie/Wind/Totaal > 0f))
+				unit<uint32> WindCellen := select_uint32_with_org_rel(recollect_by_cond(AdminDomain/IsCompactedDomain, StateVoorAllocatie/Wind/Totaal > 0f))
 				{
 					attribute<rdc_meter> geometry          := AdminDomain/point[org_rel], Descr = "Het midden van de cel met de turbine; org_rel[rdc_meter] geeft de hoek.";
 					attribute<Meter>     Ashoogte          := recollect_by_cond(AdminDomain/IsCompactedDomain, StateVoorAllocatie/Wind/Ashoogte)[org_rel];
 					attribute<Meter>     Rotordiameter     := recollect_by_cond(AdminDomain/IsCompactedDomain, StateVoorAllocatie/Wind/Rotordiameter)[org_rel];
 					attribute<Meter>     MaxWerpAfstandNom := recollect_by_cond(AdminDomain/IsCompactedDomain, StateVoorAllocatie/Wind/MaxWerpAfstandNom)[org_rel];
 					
-					attribute<float64>   buffer_size       := MakeDefined(ModelParameters/Wind/AantalKeerWerpafstandRestrictieHuidigeTurbines[float64] * RotorDiameter[float64], ModelParameters/Wind/AantalKeerWerpafstandRestrictieHuidigeTurbines[float64] * Ashoogte[float64]);
-					attribute<rdc_meter> buffer     (poly) := bg_buffer_point(geometry, buffer_size, 16b), Descr = "Buffer rond bestaande turbines, waarbinnen geen nieuwe turbines geplaatst mogen worden.";
-				}
-			}
-
-			// hooguit max_aantal_rijen_zonder_tussenruimte rijen achter elkaar --> voor en achter een staande turbine blijft de tussenruimte vrij
-			container Tussenruimte_rijen
-			: Descr = "Een patroon van StempelProcedure houdt na max_aantal_rijen_zonder_tussenruimte rijen ruimte vrij, maar het patroon van een volgende iteratie vult die ruimte weer op. Daarom blijft de strook voor en achter elke turbine die er al staat leeg voor nieuwe turbines: naar beide kanten van de wind tussenruimte_na_rijen lang, en opzij de afstand binnen een rij. Ook een bestaande rij krijgt er zo geen rij achter of voor. Turbines onder VermogenGroteTurbine tellen niet als rij, en turbines buiten de stand (Punten/IsBuitenStand) ook niet."
-			{
-				attribute<bool>      IsNietToegestaan (CompactedAdminDomain) := IsDefined(collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, poly2grid(Turbine/strook, AdminDomain)));
-
-				parameter<Float64>   Lengte                := ModelParameters/Wind/tussenruimte_na_rijen[Float64], Descr = "Hoe ver de strook in de windrichting voor en achter de turbine reikt, in meters.";
-				parameter<Float64>   Breedte               := ='ModelParameters/Wind/AantalKeerRotordiameterBinnenRij[Float64] * Context/WindTurbineType/RotorDiameter[Float64]', Descr = "Hoe ver de strook langs de rij naar elke kant reikt, in meters: de afstand tussen twee nieuwe turbines in een rij.";
-
-				unit<uint8> Hoek : NrOfRows = 4
-				, Descr = "De hoeken van de strook, als richting vanaf de turbine."
-				{
-					attribute<Float64> InWindrichting : [ 1.0,  1.0, -1.0, -1.0], Descr = "Naar het noordoosten is positief: het patroon gaat uit van wind uit het zuidwesten.";
-					attribute<Float64> InRijrichting  : [ 1.0, -1.0, -1.0,  1.0], Descr = "Naar het zuidoosten is positief.";
-				}
-
-				unit<uint64> Turbine := select_with_org_rel(recollect_by_cond(AdminDomain/IsCompactedDomain, StateVoorAllocatie/Wind/Totaal >= ModelParameters/Wind/VermogenGroteTurbine))
-				{
-					attribute<rdc_meter> geometry          := AdminDomain/point[org_rel];
-					attribute<rdc_meter> strook     (poly) := points2polygon(Hoekpunt/geometry, Hoekpunt/first_rel, Hoekpunt/ordinal);
-				}
-
-				unit<uint64> Hoekpunt := combine_uint64(Turbine, Hoek)
-				{
-					attribute<UInt32>    ordinal           := uint32(second_rel);
-					attribute<Float64>   langs_wind        := Hoek/InWindrichting[second_rel] * Lengte;
-					attribute<Float64>   langs_rij         := Hoek/InRijrichting[second_rel] * Breedte;
-					attribute<rdc_meter> geometry          := Turbine/geometry[first_rel] + point_xy((langs_wind + langs_rij) / sqrt(2d), (langs_wind - langs_rij) / sqrt(2d), rdc_meter);
+					attribute<float64>   buffer_size       := max_elem(MakeDefined(ModelParameters/Wind/AantalKeerWerpafstandRestrictieHuidigeTurbines[float64] * RotorDiameter[float64], ModelParameters/Wind/AantalKeerWerpafstandRestrictieHuidigeTurbines[float64] * Ashoogte[float64]), Results/MinimaleAfstand), Descr = "Zo ver blijft een nieuwe turbine dwars op de wind van de bestaande af, in meters. De grootste rotor telt, die van de staande of die van de nieuwe turbine.";
+					container            Ellips            := /Templates/Allocatie/Buffer_Turbine_T(WindCellen, geometry, buffer_size);
+					attribute<rdc_meter> buffer     (poly) := Ellips/buffer, Descr = "Buffer rond bestaande turbines, waarbinnen geen nieuwe turbines geplaatst mogen worden.";
 				}
 			}
 		}
@@ -108,30 +78,118 @@ Template IterSubsector_T_Wind
 		#include<StempelProcedure.dms>
 		
 		container Results
+		: Descr = "De plekken waar deze iteratie een turbine voorstelt. In een opschalingsiteratie zijn dat de plekken van oude turbines (Oude_plekken). Daarna krijgt elk aaneengesloten stuk vrije grond het patroon waarvan er de meeste turbines op passen (Stukken). Van twee voorstellen die te dicht bij elkaar liggen valt dat met de laagste voorrang af, en AllocRegio/Afkapgrens gaat op volgorde van voorrang verder tot de claim van de regio vol is."
 		{
-			parameter<String> ArgMax_str                           := 'ArgMax('+asList('StempelProcedure/Stempels/'+StempelProcedure/Stempel/name+'/windmolen_grid/locaties_toegestanerijen/AantalLocaties',',')+')[StempelProcedure/Stempel]', Descr = "Welke stempel heeft de meeste locaties toegewezen gekregen?";
-			parameter<StempelProcedure/Stempel> ArgMax := =ArgMax_str;
-			parameter<String> BesteStempel_name                    := StempelProcedure/Stempel/name[ArgMax], Descr = "Wat is de naam van de stempel met de meeste toegewezen locaties?";
+			attribute<Bool>    IsVrij (CompactedAdminDomain) := Beschikbaar && AllocRegio/HeeftClaimVoorTurbine[AllocRegio/per_CompactedAdminDomain], Descr = "Kan er op de cel een turbine komen, en mag er in de regio nog een bij?";
+			parameter<Float64> MinimaleAfstand               := ='ModelParameters/Wind/AantalKeerWerpafstandRestrictieHuidigeTurbines[Float64] * Context/WindTurbineType/RotorDiameter[Float64]', Descr = "Zo ver houden nieuwe turbines dwars op de wind afstand van elkaar, in meters: dezelfde afstand als tot een turbine die er al staat (Restricties_Dynamisch/Bestaande_turbines). In de windrichting is de afstand groter (Templates/Allocatie/Buffer_Turbine_T).";
 			
-			parameter<StempelProcedure/Stempel> StempelVanIteratie := mod(UInt32(Context/ThisIter/id) - (IsOpschalingsiteratie ? 0 : UInt32(/ModelParameters/Wind/NrOfIters_Opschaling)), #StempelProcedure/Stempel)[StempelProcedure/Stempel], Descr = "Het patroon met het nummer van deze iteratie; na de opschalingsiteraties begint de telling opnieuw, zodat alle plekken dezelfde patronen krijgen als zonder die iteraties.";
+			container Oude_plekken
+			: Descr = "De turbines uit het basisjaar die na hun levensduur groter terug mogen komen, met voor elk de dichtstbijzijnde vrije cel op hooguit ModelParameters/Wind/VerschuivingOudePlek."
+			{
+				parameter<UInt64> Lot_Factor  := uint64(16807), Descr = "De vermenigvuldiger van het lot, met Lot_Modulus een bekend paar voor een reeks zonder patroon.";
+				parameter<UInt64> Lot_Modulus := uint64(2147483647), Descr = "2^31 - 1, een priemgetal.";
+				
+				unit<UInt64> Turbine := select_with_org_rel(/BaseData/Windvervanging/MagGroterTerug)
+				{
+					attribute<rdc_meter>            geometry                 := AdminDomain/point[org_rel];
+					attribute<CompactedAdminDomain> CompactedAdminDomain_rel := Cel/CompactedAdminDomain_rel[min_index(Cel/Afstand, Cel/first_rel)], Descr = "De dichtstbijzijnde vrije cel; leeg als er geen is, bijvoorbeeld omdat de oude turbine er nog staat.";
+					attribute<UInt64>               Lot_Plek                 := mod((uint64(PointRow(geometry)) * Lot_Factor + uint64(PointCol(geometry))) * Lot_Factor + uint64(/ModelParameters/Wind/OudePlek_Seed), Lot_Modulus);
+					attribute<UInt64>               Lot                      := mod(Lot_Plek * Lot_Plek, Lot_Modulus), Descr = "Een getal zonder patroon dat alleen van de plek in het RD-stelsel en van OudePlek_Seed afhangt, dus in een provinciale en een landelijke run hetzelfde is.";
+					attribute<UInt32>               Voorrang                 := uint32(invert(index(Lot))), Descr = "De volgorde van het lot. Met een volgorde van west naar oost blijft van een lijn oude turbines die dicht op elkaar staan per iteratie alleen de eerste over.";
+				}
+				
+				unit<UInt32> Stap         := range(uint32, 0, 2 * uint32(/ModelParameters/Wind/VerschuivingOudePlek[Float64] / AdminDomain/gridsize) + 1)
+				{
+					attribute<Int32> Cellen := int32(id(.)) - int32(#. / 2);
+				}
+				unit<UInt32> Verschuiving := combine(Stap, Stap)
+				{
+					attribute<AdminDomain> Cellen := point_yx(Stap/Cellen[first_rel], Stap/Cellen[second_rel], AdminDomain);
+				}
+				unit<UInt64> Cel          := combine_uint64(Turbine, Verschuiving)
+				, Descr = "De cellen rond elke oude plek."
+				{
+					attribute<CompactedAdminDomain> CompactedAdminDomain_rel := CompactedAdminDomain/Per_AdminDomain[Turbine/org_rel[first_rel] + Verschuiving/Cellen[second_rel]];
+					attribute<Float64>              Afstand_Bruto            := dist(Turbine/geometry[first_rel], CompactedAdminDomain/point[CompactedAdminDomain_rel])[Float64], Descr = "De afstand tot de oude plek, in meters.";
+					attribute<Float64>              Afstand                  := IsVrij[CompactedAdminDomain_rel] && Afstand_Bruto <= /ModelParameters/Wind/VerschuivingOudePlek[Float64] ? Afstand_Bruto : (0/0)[Float64], Descr = "De afstand tot de oude plek; leeg als de cel niet vrij is of te ver weg ligt.";
+				}
+			}
 			
-			parameter<String> PotentieleStateNaAllocatie_dynamisch := 'StempelProcedure/Stempels/'+Results/BesteStempel_name+'/windmolen_grid/locaties_toegestanerijen/IsBeschikbaar[float32] * Context/WindTurbineType/MW_per_turbine', Descr = "Wat is de potentiele state na allocatie, als er met dynamische stempels gewerkt wordt?";
-			parameter<String> PotentieleStateNaAllocatie_statisch  := 'StempelProcedure/Stempels/'+StempelProcedure/Stempel/name[StempelVanIteratie]+'/windmolen_grid/locaties_toegestanerijen/IsBeschikbaar[float32] * Context/WindTurbineType/MW_per_turbine', Descr = "Wat is de potentiele state na allocatie, als er met statische stempels gewerkt wordt?";
-			parameter<String> PotentieleStateNaAllocatieExpr       := =ModelParameters/Wind/Windpotentie_StempelAan ? 'PotentieleStateNaAllocatie_dynamisch' : 'PotentieleStateNaAllocatie_statisch', Descr = "Welke van de twee methoden wordt gebruikt om de potentiele state na allocatie te bepalen.";
+			container Stukken
+			: Descr = "Het patroon per stuk vrije grond. Een stuk is aaneengesloten vrije grond binnen een blok van ModelParameters/Wind/BlokVrijeGrond en binnen een regio; op de grens van een blok of regio begint een ander stuk."
+			{
+				unit<UInt32>             BlokRij                                := range(uint32, 0, uint32(/Geography/y_max / /ModelParameters/Wind/BlokVrijeGrond[Float64]) + 1);
+				unit<UInt32>             BlokKolom                              := range(uint32, 0, uint32(/Geography/x_max / /ModelParameters/Wind/BlokVrijeGrond[Float64]) + 1);
+				unit<UInt32>             Blok                                   := combine(BlokRij, BlokKolom), Descr = "De blokken, geteld vanaf de oorsprong van het RD-stelsel.";
+				
+				attribute<Blok>          Blok_rel     (CompactedAdminDomain)    := combine_data(Blok
+				                                                                    , uint32(PointRow(CompactedAdminDomain/point) / /ModelParameters/Wind/BlokVrijeGrond[Float64])[BlokRij]
+				                                                                    , uint32(PointCol(CompactedAdminDomain/point) / /ModelParameters/Wind/BlokVrijeGrond[Float64])[BlokKolom]);
+				attribute<UInt32>        BlokxRegio   (CompactedAdminDomain)    := IsVrij ? uint32(Blok_rel) * #AllocRegio + uint32(AllocRegio/per_CompactedAdminDomain) + 1 : 0, Descr = "Het blok en de regio van een vrije cel, als getal; 0 als de cel niet vrij is.";
+				unit<UInt32>             Aaneengesloten                         := district_8(recollect_by_cond(AdminDomain/IsCompactedDomain, BlokxRegio, 0)), Descr = "De aaneengesloten stukken vrije grond binnen een blok en een regio, en de stukken ertussen, met 8-connectiviteit.";
+				attribute<UInt32>        Sleutel      (StempelProcedure/Plek)   := IsVrij[StempelProcedure/Plek/CompactedAdminDomain_rel]
+				                                                                    ? uint32(Aaneengesloten/Districts[CompactedAdminDomain/AdminDomain_rel[StempelProcedure/Plek/CompactedAdminDomain_rel]])
+				                                                                    : null_u, Descr = "Het stuk waarin de plek ligt; leeg als de cel niet vrij is.";
+				
+				unit<UInt32> Stuk := unique(Sleutel)
+				{
+					attribute<StukxRij>  Venster_rel        := max_index(StukxRij/AantalInVenster, StukxRij/Stuk_rel), Descr = "Het patroon en de eerste rij waarmee er de meeste turbines op het stuk passen; bij gelijke stand het laagste patroon.";
+					attribute<UInt32>    Eerste_StempelRij  := StukxRij/StempelRij[Venster_rel];
+					attribute<Float64>   Trede              := round(mean(IsGekozen ? float64(TredeScore[StempelProcedure/Plek/CompactedAdminDomain_rel]) : (0/0)[Float64], Stuk_rel))[Float64], Descr = "De gemiddelde tredescore van de gekozen plekken, afgerond op een hele trede.";
+					attribute<UInt32>    Geschiktheid_Rang  := uint32(invert(index(mean(IsGekozen ? float64(Geschiktheid_Desaggr[StempelProcedure/Plek/CompactedAdminDomain_rel]) : (0/0)[Float64], Stuk_rel))));
+					attribute<UInt32>    Voorrang           := uint32(invert(index((uint64(Trede) * uint64(max(StukxRij/AantalInVenster) + 1) + uint64(StukxRij/AantalInVenster[Venster_rel])) * uint64(#.) + uint64(Geschiktheid_Rang)))), Descr = "Eerst het stuk met de hoogste trede, dan dat met de meeste plekken, dan dat met de hoogste gemiddelde geschiktheid.";
+				}
+				attribute<Stuk>          Stuk_rel     (StempelProcedure/Plek)   := rlookup(Sleutel, Stuk/values);
+				
+				attribute<Bool>          HeeftVolgende(StempelProcedure/Plek)   := Stuk_rel[StempelProcedure/Plek/Volgende_rel] == Stuk_rel, Descr = "Ligt de volgende plek in de rij op hetzelfde stuk?";
+				attribute<Bool>          HeeftVorige  (StempelProcedure/Plek)   := HeeftVolgende[StempelProcedure/Plek/Vorige_rel];
+				attribute<Bool>          IsInLijn     (StempelProcedure/Plek)   := (HeeftVorige && HeeftVolgende) || (HeeftVolgende && HeeftVolgende[StempelProcedure/Plek/Volgende_rel]) || (HeeftVorige && HeeftVorige[StempelProcedure/Plek/Vorige_rel]), Descr = "Staat de plek in een rij van minstens drie op hetzelfde stuk?";
+				attribute<Bool>          IsKandidaat  (StempelProcedure/Plek)   := =IsLijniteratie ? 'IsInLijn' : 'IsDefined(Stuk_rel)';
+				
+				attribute<UInt64>        Sleutel_Rij  (StempelProcedure/Plek)   := IsKandidaat ? uint64(Stuk_rel) * uint64(#StempelProcedure/Stempel * #StempelProcedure/Rij) + uint64(StempelProcedure/Plek/StempelRij) : null_u64;
+				unit<UInt32>             VensterRij                             := range(uint32, 0, /ModelParameters/Wind/max_aantal_rijen_zonder_tussenruimte)
+				{
+					attribute<String>    Term               := 'MakeDefined(Aantal[rlookup(values + '+string(id(.))+'u64, values)], 0)';
+				}
+				unit<UInt32> StukxRij := unique(Sleutel_Rij)
+				, Descr = "Elke rij van elk patroon met minstens een kandidaat op een stuk."
+				{
+					attribute<Stuk>      Stuk_rel           := value(uint32(values / uint64(#StempelProcedure/Stempel * #StempelProcedure/Rij)), Stuk);
+					attribute<UInt32>    StempelRij         := uint32(mod(values, uint64(#StempelProcedure/Stempel * #StempelProcedure/Rij)));
+					attribute<UInt32>    Aantal             := pcount(StukxRij_rel), Descr = "Het aantal kandidaten in de rij.";
+					attribute<UInt32>    AantalInVenster    := =AsList(VensterRij/Term, ' + '), Descr = "Het aantal kandidaten in deze rij en de volgende, tot max_aantal_rijen_zonder_tussenruimte rijen.";
+				}
+				attribute<StukxRij>      StukxRij_rel (StempelProcedure/Plek)   := rlookup(Sleutel_Rij, StukxRij/values);
+				
+				attribute<Bool>          IsGekozen    (StempelProcedure/Plek)   := IsKandidaat && StempelProcedure/Plek/StempelRij >= Stuk/Eerste_StempelRij[Stuk_rel] && StempelProcedure/Plek/StempelRij < Stuk/Eerste_StempelRij[Stuk_rel] + /ModelParameters/Wind/max_aantal_rijen_zonder_tussenruimte;
+				attribute<Bool>          IsOpTrede    (StempelProcedure/Plek)   := IsGekozen && float64(TredeScore[StempelProcedure/Plek/CompactedAdminDomain_rel]) >= Stuk/Trede[Stuk_rel], Descr = "Heeft de plek minstens de trede van zijn stuk? Een plek met een lagere trede wacht op een volgende iteratie, zodat hij niet met de rest van het stuk mee voorgaat op betere plekken elders.";
+				attribute<Bool>          IsMetVolgende(StempelProcedure/Plek)   := IsOpTrede && HeeftVolgende && IsOpTrede[StempelProcedure/Plek/Volgende_rel];
+				attribute<Bool>          IsMetVorige  (StempelProcedure/Plek)   := IsMetVolgende[StempelProcedure/Plek/Vorige_rel];
+				attribute<Bool>          IsVoorstel   (StempelProcedure/Plek)   := =IsLijniteratie ? '(IsMetVorige && IsMetVolgende) || (IsMetVolgende && IsMetVolgende[StempelProcedure/Plek/Volgende_rel]) || (IsMetVorige && IsMetVorige[StempelProcedure/Plek/Vorige_rel])' : 'IsOpTrede', Descr = "Stelt deze iteratie op de plek een turbine voor? In een lijniteratie alleen als er zonder de wachtende plekken nog minstens drie in de rij over zijn.";
+			}
+			
+			unit<UInt32> Voorstel := =IsOpschalingsiteratie ? 'select_uint32_with_org_rel(IsDefined(Oude_plekken/Turbine/CompactedAdminDomain_rel))' : 'select_uint32_with_org_rel(Stukken/IsVoorstel)'
+			{
+				attribute<CompactedAdminDomain> CompactedAdminDomain_rel := =IsOpschalingsiteratie ? 'Oude_plekken/Turbine/CompactedAdminDomain_rel[org_rel]' : 'StempelProcedure/Plek/CompactedAdminDomain_rel[org_rel]';
+				attribute<UInt32>               Voorrang                 := =IsOpschalingsiteratie ? 'Oude_plekken/Turbine/Voorrang[org_rel]' : 'Stukken/Stuk/Voorrang[Stukken/Stuk_rel[org_rel]]', Descr = "Een hoger getal gaat voor; de plekken op een stuk hebben dezelfde voorrang.";
+				attribute<rdc_meter>            geometry                 := CompactedAdminDomain/point[CompactedAdminDomain_rel];
+				container                       Ellips                   := /Templates/Allocatie/Buffer_Turbine_T(Voorstel, geometry, const(MinimaleAfstand, Voorstel));
+				attribute<rdc_meter>            buffer (poly)            := Ellips/buffer;
+				attribute<Bool>                 IsTeDichtbij             := any(Voorrang[Paar/second_rel] > Voorrang[Paar/first_rel], Paar/first_rel), Descr = "Ligt er een voorstel met meer voorrang binnen de buffer? Dan valt dit voorstel af; de volgende iteratie kan de grond opnieuw gebruiken.";
+				attribute<UInt64>               Geschiktheid             := IsTeDichtbij ? 0u64 : uint64(Voorrang) * uint64(#.) + uint64(#. - id(.)), Descr = "De volgorde waarin de voorstellen aan de beurt komen, het hoogste getal eerst: op voorrang, en binnen een stuk rij voor rij.";
+			}
+			unit<UInt32> Paar := point_in_all_polygons(Voorstel/geometry, Voorstel/buffer), Descr = "Elk paar van een voorstel (first_rel) en een voorstel dat hem binnen zijn buffer heeft (second_rel).";
 		}
 		
-		attribute<MW>      PotentieleStateNaAllocatie_AdminDomain (AdminDomain) := =Results/PotentieleStateNaAllocatieExpr;
-		attribute<MW>      PotentieleStateNaAllocatie (CompactedAdminDomain) := collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, PotentieleStateNaAllocatie_AdminDomain), Descr = "Wat is de potentiele state na allocatie in MW per CompactedAdminDomain.";
+		attribute<MW>      PotentieleStateNaAllocatie          := (Geschiktheid > 0u64)[float32] * Context/WindTurbineType/MW_per_turbine, Descr = "Wat is de potentiele state na allocatie in MW: het vermogen van een nieuwe turbine op elke plek die deze iteratie voorstelt.";
 		
 		attribute<Float32> Geschiktheid_Desaggr                := = 'ThisVariantData/Suitability/'+Context/ThisZichtjaar/name+'/'+Subsector_pathname, Descr = "De geschiktheid voor deze subsector in dit zichtjaar, op CompactedAllocDomain niveau.";
 		attribute<Float32> Geschiktheid_Cleaned                := PotentieleStateNaAllocatie > 0[MW] ? Geschiktheid_Desaggr : null_f, Descr = "Als de geschiktheid 0 is, willen we dit undefined hebben.";
 		attribute<Float32> Geschiktheid_VoorSubsectorKeuze     := Geschiktheid_Cleaned, Descr = "Score voor de keuze tussen subsectoren in Iter_Allocatie; voor wind ongewijzigd de kale geschiktheid.";
-		attribute<UInt32>  Geschiktheid_Ordered                := invert(index(Geschiktheid_Cleaned))[uint32], Descr = "In het allocatie proces moet de geschiktheid gesorteerd worden, zodat er greedy vanaf de meest geschikte locatie gealloceerd wordt.";
-		parameter<Uint64>  Geschiktheid_Ordered_range          := Uint64(max(Geschiktheid_Ordered)+100), Descr = "Wat is de maximale geschiktheid, plus een getal wat er voor zorgt dat er later geen dubbele waarden kunnen voorkomen.";
 		
 		attribute<UInt32>  TredeScore                          := (#TredeK -1) - collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, TredeK/Per_AdminDomain), Descr = "Tredes introduceren een volgordelijkheid in groepen cellen. Zodat onafhankelijk van de geschiktheid sommige groepen cellen boven andere geplaatst moeten worden.
 																		Bijvoorbeeld dichtbij een OV-knooppunt. Hier wordt deze volgordelijkheid voorbereid. Met een check of de maximale waarde van een trede wel kleiner of gelijk is aan de cardinaliteit van de tredes. Is dit niet het geval, dan moet je meer onderzoek uitvoeren.", IntegrityCheck = "max(collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, TredeK/Per_AdminDomain)) < #TredeK";
-		attribute<Uint64>  Geschiktheid                        := Uint64(Beschikbaar) * (Uint64(TredeScore) * Geschiktheid_Ordered_range + Uint64(Geschiktheid_Ordered)), Descr = "Hier wordt de sorteerde geschiktheid gecombineerd met de tredescores tot een aangepaste geschiktheid in groepen per trede.";
+		attribute<Uint64>  Geschiktheid                        := max(Results/Voorstel/Geschiktheid, Results/Voorstel/CompactedAdminDomain_rel), Descr = "De volgorde waarin de voorgestelde plekken aan de beurt komen, het hoogste getal eerst; 0 op elke andere cel.";
 		attribute<Bool>    LigtBovenAfkapgrens                 := Geschiktheid > AllocRegio/Afkapgrens[AllocRegio/per_CompactedAdminDomain], Descr = "Wil deze subsector de cel in deze iteratie hebben? De geschiktheid ligt boven de zaaglijn van de regio; Iter_Allocatie kiest daarna tussen de subsectoren.";
 	}
 	
@@ -159,6 +217,8 @@ Template IterSubsector_T_Wind
 		parameter<Float32> Aandeel_Landelijk     := = lowercase(/ModelParameters/StudyArea) == lowercase('Nederland') ? 'Aandeel_Studiegebied' : 'Aandeel_LandelijkeMeting', Descr = "Het deel van hun restclaim dat de regio's onder hun claim landelijk inleveren voor het overschot: in een landelijke run uit de regio's zelf, anders uit de landelijke meting.";
 		attribute<Float32> Korting_Landelijk     := max_elem(RestClaim_Start, 0f) * min_elem(Aandeel_Landelijk, 1f), Descr = "Wat een regio onder haar claim landelijk inlevert voor het overschot: een vast deel van haar restclaim aan het begin van de allocatie, dat in elke iteratie en sequentie van de eigen restclaim afgaat.";
 		attribute<Float32> RestClaim             := RestClaim_Eigen > 0f ? max_elem(RestClaim_Eigen - Korting_Landelijk, 0f) : RestClaim_Eigen, Descr = "Hier de restclaim C_jr bepaald: de eigen restclaim min de vaste korting, zodat het overschot van de regio's boven hun claim in heel Nederland afgaat, naar rato van de restclaim van de regio's eronder aan het begin van de allocatie. Er gaan geen turbines weg, maar de regio's onder hun claim krijgen minder bij, zodat wind landelijk op de claim uit VariantK uitkomt.";
+
+		attribute<Bool>    HeeftClaimVoorTurbine := RestClaim >= Context/WindTurbineType/MW_per_turbine[Float32], Descr = "Is de restclaim groot genoeg voor nog een hele turbine? De zaaglijn zet er nooit een neer die boven de claim uitkomt.";
 
 		attribute<Ha>      Beschikbaar           := sum_uint32(CompactedAdminDomain/Beschikbaar, Per_CompactedAdminDomain)[float32] * AdminDomain/NrHaPerCell, Descr = "Aggregatie van beschikbaarheid in AdminDomain middels R_ir uitgedrukt in hectare.";
 		attribute<Bool>    GeenRuimteOfRestclaim := Beschikbaar == 0[ha] || RestClaim <= 0[float32], Descr = "Is geen ruimte in deze regio, of er geen of een negatieve restclaim?";
