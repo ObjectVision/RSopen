@@ -56,20 +56,21 @@ Template IterSubsector_T_Wind
 		
 		container Restricties_Dynamisch
 		{
-			// 4.  bestaande turbines --> afstand = 4 * rotordiameter
+			// 4.  bestaande turbines --> afstand naar de windrichting, zie Templates/Allocatie/Buffer_Turbine_T
 			container Bestaande_turbines
 			{
 				attribute<bool>      IsNietToegestaan (CompactedAdminDomain) := IsDefined(collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, poly2grid(WindCellen/buffer, AdminDomain)));
 				
-				unit<uint64> WindCellen := select_with_org_rel(recollect_by_cond(AdminDomain/IsCompactedDomain, StateVoorAllocatie/Wind/Totaal > 0f))
+				unit<uint32> WindCellen := select_uint32_with_org_rel(recollect_by_cond(AdminDomain/IsCompactedDomain, StateVoorAllocatie/Wind/Totaal > 0f))
 				{
 					attribute<rdc_meter> geometry          := AdminDomain/point[org_rel], Descr = "Het midden van de cel met de turbine; org_rel[rdc_meter] geeft de hoek.";
 					attribute<Meter>     Ashoogte          := recollect_by_cond(AdminDomain/IsCompactedDomain, StateVoorAllocatie/Wind/Ashoogte)[org_rel];
 					attribute<Meter>     Rotordiameter     := recollect_by_cond(AdminDomain/IsCompactedDomain, StateVoorAllocatie/Wind/Rotordiameter)[org_rel];
 					attribute<Meter>     MaxWerpAfstandNom := recollect_by_cond(AdminDomain/IsCompactedDomain, StateVoorAllocatie/Wind/MaxWerpAfstandNom)[org_rel];
 					
-					attribute<float64>   buffer_size       := MakeDefined(ModelParameters/Wind/AantalKeerWerpafstandRestrictieHuidigeTurbines[float64] * RotorDiameter[float64], ModelParameters/Wind/AantalKeerWerpafstandRestrictieHuidigeTurbines[float64] * Ashoogte[float64]);
-					attribute<rdc_meter> buffer     (poly) := bg_buffer_point(geometry, buffer_size, 16b), Descr = "Buffer rond bestaande turbines, waarbinnen geen nieuwe turbines geplaatst mogen worden.";
+					attribute<float64>   buffer_size       := max_elem(MakeDefined(ModelParameters/Wind/AantalKeerWerpafstandRestrictieHuidigeTurbines[float64] * RotorDiameter[float64], ModelParameters/Wind/AantalKeerWerpafstandRestrictieHuidigeTurbines[float64] * Ashoogte[float64]), Results/MinimaleAfstand), Descr = "Zo ver blijft een nieuwe turbine dwars op de wind van de bestaande af, in meters. De grootste rotor telt, die van de staande of die van de nieuwe turbine.";
+					container            Ellips            := /Templates/Allocatie/Buffer_Turbine_T(WindCellen, geometry, buffer_size);
+					attribute<rdc_meter> buffer     (poly) := Ellips/buffer, Descr = "Buffer rond bestaande turbines, waarbinnen geen nieuwe turbines geplaatst mogen worden.";
 				}
 			}
 		}
@@ -80,7 +81,7 @@ Template IterSubsector_T_Wind
 		: Descr = "De plekken waar deze iteratie een turbine voorstelt. In een opschalingsiteratie zijn dat de plekken van oude turbines (Oude_plekken). Daarna krijgt elk aaneengesloten stuk vrije grond het patroon waarvan er de meeste turbines op passen (Stukken). Van twee voorstellen die te dicht bij elkaar liggen valt dat met de laagste voorrang af, en AllocRegio/Afkapgrens gaat op volgorde van voorrang verder tot de claim van de regio vol is."
 		{
 			attribute<Bool>    IsVrij (CompactedAdminDomain) := Beschikbaar && AllocRegio/HeeftClaimVoorTurbine[AllocRegio/per_CompactedAdminDomain], Descr = "Kan er op de cel een turbine komen, en mag er in de regio nog een bij?";
-			parameter<Float64> MinimaleAfstand               := ='ModelParameters/Wind/AantalKeerWerpafstandRestrictieHuidigeTurbines[Float64] * Context/WindTurbineType/RotorDiameter[Float64]', Descr = "Zo ver houden nieuwe turbines afstand van elkaar, in meters: dezelfde afstand als tot een turbine die er al staat (Restricties_Dynamisch/Bestaande_turbines).";
+			parameter<Float64> MinimaleAfstand               := ='ModelParameters/Wind/AantalKeerWerpafstandRestrictieHuidigeTurbines[Float64] * Context/WindTurbineType/RotorDiameter[Float64]', Descr = "Zo ver houden nieuwe turbines dwars op de wind afstand van elkaar, in meters: dezelfde afstand als tot een turbine die er al staat (Restricties_Dynamisch/Bestaande_turbines). In de windrichting is de afstand groter (Templates/Allocatie/Buffer_Turbine_T).";
 			
 			container Oude_plekken
 			: Descr = "De turbines uit het basisjaar die na hun levensduur groter terug mogen komen, met voor elk de dichtstbijzijnde vrije cel op hooguit ModelParameters/Wind/VerschuivingOudePlek."
@@ -172,11 +173,12 @@ Template IterSubsector_T_Wind
 				attribute<CompactedAdminDomain> CompactedAdminDomain_rel := =IsOpschalingsiteratie ? 'Oude_plekken/Turbine/CompactedAdminDomain_rel[org_rel]' : 'StempelProcedure/Plek/CompactedAdminDomain_rel[org_rel]';
 				attribute<UInt32>               Voorrang                 := =IsOpschalingsiteratie ? 'Oude_plekken/Turbine/Voorrang[org_rel]' : 'Stukken/Stuk/Voorrang[Stukken/Stuk_rel[org_rel]]', Descr = "Een hoger getal gaat voor; de plekken op een stuk hebben dezelfde voorrang.";
 				attribute<rdc_meter>            geometry                 := CompactedAdminDomain/point[CompactedAdminDomain_rel];
-				attribute<rdc_meter>            buffer (poly)            := bg_buffer_point(geometry, const(MinimaleAfstand, .), 16b);
-				attribute<Bool>                 IsTeDichtbij             := any(Voorrang[Paar/second_rel] > Voorrang[Paar/first_rel], Paar/first_rel), Descr = "Ligt er een voorstel met meer voorrang binnen MinimaleAfstand? Dan valt dit voorstel af; de volgende iteratie kan de grond opnieuw gebruiken.";
+				container                       Ellips                   := /Templates/Allocatie/Buffer_Turbine_T(Voorstel, geometry, const(MinimaleAfstand, Voorstel));
+				attribute<rdc_meter>            buffer (poly)            := Ellips/buffer;
+				attribute<Bool>                 IsTeDichtbij             := any(Voorrang[Paar/second_rel] > Voorrang[Paar/first_rel], Paar/first_rel), Descr = "Ligt er een voorstel met meer voorrang binnen de buffer? Dan valt dit voorstel af; de volgende iteratie kan de grond opnieuw gebruiken.";
 				attribute<UInt64>               Geschiktheid             := IsTeDichtbij ? 0u64 : uint64(Voorrang) * uint64(#.) + uint64(#. - id(.)), Descr = "De volgorde waarin de voorstellen aan de beurt komen, het hoogste getal eerst: op voorrang, en binnen een stuk rij voor rij.";
 			}
-			unit<UInt32> Paar := point_in_all_polygons(Voorstel/geometry, Voorstel/buffer), Descr = "Elk paar van een voorstel (first_rel) en een voorstel op minder dan MinimaleAfstand (second_rel).";
+			unit<UInt32> Paar := point_in_all_polygons(Voorstel/geometry, Voorstel/buffer), Descr = "Elk paar van een voorstel (first_rel) en een voorstel dat hem binnen zijn buffer heeft (second_rel).";
 		}
 		
 		attribute<MW>      PotentieleStateNaAllocatie          := (Geschiktheid > 0u64)[float32] * Context/WindTurbineType/MW_per_turbine, Descr = "Wat is de potentiele state na allocatie in MW: het vermogen van een nieuwe turbine op elke plek die deze iteratie voorstelt.";
