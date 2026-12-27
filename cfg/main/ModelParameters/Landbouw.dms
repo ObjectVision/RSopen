@@ -23,7 +23,7 @@ container Landbouw : using = "Classifications/Actor"
 	parameter<string>           BeregeningScenario_name                  := 'B2_Beregening_percelenmetinstal_ongelim', Descr = "Welke beregeningsvariant de WWL-schaderelatie gebruikt: A_GeenBeregening, B1_Beregening_allepercelen_ongelim of B2_Beregening_percelenmetinstal_ongelim. B2 is de afspraak uit #542: alleen de
 				percelen die volgens de beregeningskaart Basisprognoses 2018 van Deltares een installatie hadden. B1 verlaagt de opbrengstderving op landbouwgrond met enkele procentpunten. Op de cellen
 				waar een veenbouwsteen een grondwaterstand oplegt staat de beregening uit, wat dit scenario ook zegt (SourceData/Landbouw, beregenings_code, #793)."; 
-	parameter<Ha>               Opbrengstdeel_MinimumAreaal              := 500[Ha]            , Descr = "Het kleinste basisjaarareaal waarop BaseData/Landbouw/Yield_Reduction/Opbrengstdeel_Basisjaar een eigen gemiddelde per bodemtak neemt; daaronder geldt het gemiddelde van het gewas over alle bodems, want enkele percelen zeggen niets over de tak (#790).";
+	parameter<Ha>               Opbrengstdeel_MinimumAreaal              := 400[Ha]            , Descr = "Het kleinste basisjaarareaal waarop BaseData/Landbouw/Yield_Reduction/Opbrengstdeel_Basisjaar een eigen gemiddelde per bodemtak neemt; daaronder geldt het gemiddelde van het gewas over alle bodems, want enkele percelen zeggen niets over de tak (#790). Met 400 ha houdt ook boomkwekerij op veen een eigen gemiddelde (#780).";
 
 	// Manual ConstGrowthMinMax UndefinedMax
 
@@ -46,8 +46,19 @@ container Landbouw : using = "Classifications/Actor"
 	parameter<kg_ha_jaarlijks>  CO2_Uitstoot_StedelijkGebruik            := 0[kg_ha_jaarlijks] , Descr = "CO2 uitstoot door omzetting van landbouwgrond naar stedelijk gebruik. De nul is bevestigd door Deltares in #657: stedelijk gebied heeft in SOMERS geen veenemissie, ook geen restemissie.";
 	parameter<kg_ha_jaarlijks>  CO2_Uitstoot_Water                       := 0[kg_ha_jaarlijks] , Descr = "CO2 uitstoot door omzetting van landbouwgrond naar water. De nul is bevestigd door Deltares in #657 en geldt ook voor waterberging, dus ook daar geen restemissie. Let op: uit waterberging en natte natuur komt wel methaan, en dat rekent het model nergens mee.";
 	
+	container Prijspeil
+	: Descr = "Brengt de landbouwbedragen en de CO2-prijs in de indicatoren van het prijspeil van hun bron naar dat van Model_StartYear, het prijspeil waarop RSopen ook de bouw- en sloopkosten rekent, met de consumentenprijsindex; constante
+				prijzen, dus zonder reele groei naar de zichtjaren (#510, #794). De landbouwgeschiktheid en de allocatie rekenen op Prijspeil_Landbouw, want daar telt alleen het verschil tussen klassen."
+	{
+		parameter<YearRange> Prijspeil_Landbouw := 2025[YearRange], Descr = "Prijspeil van de opbrengstprijzen, kosten, subsidies en transitiekosten van de landbouw.", Source = "KWIN-AGV 2026, KWIN Veehouderij 2025-2026 en RVO; zie de afzonderlijke kentallen";
+		parameter<YearRange> Prijspeil_CO2      := 2021[YearRange], Descr = "Prijspeil van de reeksen in CO2_Prijs/AnkerjaarK.", Source = "CPB en PBL (2025), WLO 2025: Efficiente CO2-prijzen";
+
+		parameter<Float32> Factor_Landbouw := /ModelParameters/Indicatoren/Overstromingsschade_Prijspeil/Jaar/CPI[/ModelParameters/Indicatoren/Overstromingsschade_Prijspeil/Jaar_Start] / /ModelParameters/Indicatoren/Overstromingsschade_Prijspeil/Jaar/CPI[rlookup(Prijspeil_Landbouw, /ModelParameters/Indicatoren/Overstromingsschade_Prijspeil/Jaar/Jaar)], IntegrityCheck = "IsDefined(this)", Descr = "Factor van Prijspeil_Landbouw naar Model_StartYear.";
+		parameter<Float32> Factor_CO2      := /ModelParameters/Indicatoren/Overstromingsschade_Prijspeil/Jaar/CPI[/ModelParameters/Indicatoren/Overstromingsschade_Prijspeil/Jaar_Start] / /ModelParameters/Indicatoren/Overstromingsschade_Prijspeil/Jaar/CPI[rlookup(Prijspeil_CO2, /ModelParameters/Indicatoren/Overstromingsschade_Prijspeil/Jaar/Jaar)], IntegrityCheck = "IsDefined(this)", Descr = "Factor van Prijspeil_CO2 naar Model_StartYear.";
+	}
+
 	container CO2_Prijs
-	: Descr = "De efficiente CO2-prijzen van WLO 2025 in euro per ton CO2, prijspeil 2021, per WLO-scenario: een reeks per regel van Classifications/CO2/PrijsK, met de prijs op vier ankerjaren. Tussen de ankerjaren lineair per jaar; voor het eerste ankerjaar de prijs van dat jaar, na het laatste die van het laatste (#510, #840)."
+	: Descr = "De efficiente CO2-prijzen van WLO 2025 in euro per ton CO2 per WLO-scenario: een reeks per regel van Classifications/CO2/PrijsK, met de prijs op vier ankerjaren op Prijspeil/Prijspeil_CO2 en in PerJaar op het prijspeil van Model_StartYear. Tussen de ankerjaren lineair per jaar; voor het eerste ankerjaar de prijs van dat jaar, na het laatste die van het laatste (#510, #840)."
 	, Source = "CPB en PBL (2025), WLO 2025: Efficiente CO2-prijzen. Geactualiseerde CO2-prijzen om effecten van broeikasgasreductiemaatregelen uit te drukken. Den Haag: Centraal Planbureau en Planbureau voor de Leefomgeving. Tabel aangeleverd door team effectbepaling in #840."
 	{
 		unit<UInt8> AnkerjaarK : NrOfRows = 4
@@ -79,23 +90,13 @@ container Landbouw : using = "Classifications/Actor"
 		container         PerJaar   :=
 			for_each_nedv(
 				/Classifications/CO2/PrijsK/name
-				, 'AnkerjaarK/'+/Classifications/CO2/PrijsK/name+'[JaarK/Onder] + (AnkerjaarK/'+/Classifications/CO2/PrijsK/name+'[JaarK/Boven] - AnkerjaarK/'+/Classifications/CO2/PrijsK/name+'[JaarK/Onder]) * JaarK/Gewicht'
+				, '(AnkerjaarK/'+/Classifications/CO2/PrijsK/name+'[JaarK/Onder] + (AnkerjaarK/'+/Classifications/CO2/PrijsK/name+'[JaarK/Boven] - AnkerjaarK/'+/Classifications/CO2/PrijsK/name+'[JaarK/Onder]) * JaarK/Gewicht) * /ModelParameters/Landbouw/Prijspeil/Factor_CO2'
 				, JaarK
 				, Eur_ton
 			)
-		, Descr = "Per reeks de CO2-prijs in elk kalenderjaar.";
+		, Descr = "Per reeks de CO2-prijs in elk kalenderjaar, op het prijspeil van Model_StartYear.";
 	}
 	parameter<String>           CO2_EmissieVariant_Boer                  := 'Mediaan'          , Descr = "Welke emissieschatting van SOMERS (Classifications/CO2/EmissieK) de boer betaalt als de variant de CO2-kosten aan hem doorberekent (VariantK/CO2_DoorberekendAanBoer).";
-	
-	attribute<Float32>          CO2_Reductie (RegioIndelingen/Provincie) := switch(
-	                                                                             case(id(Provincie) == Provincie/v/groningen, 0.06f)
-	                                                                            ,case(id(Provincie) == Provincie/v/friesland, 0.45f)
-	                                                                            ,case(id(Provincie) == Provincie/v/overijssel, 0.10f)
-	                                                                            ,case(id(Provincie) == Provincie/v/utrecht, 0.09f)
-	                                                                            ,case(id(Provincie) == Provincie/v/noord_holland, 0.09f)
-	                                                                            ,case(id(Provincie) == Provincie/v/zuid_holland, 0.21f)
-	                                                                            ,null_f
-	                                                                        ), Descr = "Indicatieve CO2 (equivalente) reductieopgave per Provincie (in %, totale opgave is 1Mton/jaar t.o.v. 1990). Uit mail DGWB, d.d. 8-5-2025";
 	
 	container Aanlegkosten_waterinfiltratiesystemen
 	: Descr = "actieve (pompgestuurde) systemen. Indicatief, uit mail DGWB, d.d. 8-5-2025", URL = "https://loketveenweideboeren.nl/aanleg-waterinfiltratiesysteem/"
@@ -181,16 +182,17 @@ container Landbouw : using = "Classifications/Actor"
 				mestprijs van het basisjaar en het subsidiabele aandeel van het natuurlijk grasland. De ankers voor 2040 en 2050 staan per variant in VariantParameters/VariantK;
 				Templates/Landbouw/Suitability_T trekt er een stuksgewijs lineair pad doorheen. Alle kentallen zijn reeel constant; PriceMult werkt alleen op de bruto geldopbrengst."
 	{
-		parameter<Eur_Ha_jaarlijks> GLB_Hectaresteun_basisjaar       := 233[Eur_Ha_jaarlijks] , Descr = "Hectaresteun per ha subsidiabel areaal in het basisjaar 2023, prijspeil 2025: basisinkomenssteun plus de extra betaling voor de eerste 40 ha, omgerekend naar een gemiddeld gangbaar melkveebedrijf van 62 ha, en met de CPI van 2023 naar 2025.", Source = "RVO definitieve tarieven 2023 (213,28 plus 54,53 maal 40 gedeeld door 62), bedrijfsgrootte WUR-factsheet BIN 2023, CPI 1,063";
-		parameter<Eur_Ha_jaarlijks> GLB_Hectaresteun_2028            := 138[Eur_Ha_jaarlijks] , Descr = "Hectaresteun per ha in 2028, het eerste jaar van het nieuwe meerjarig financieel kader, prijspeil 2025: 0,76 maal het 2027-niveau, omdat de Nederlandse envelop in het EC-voorstel met 24 procent daalt en de hectaresteun blijft bestaan. Voorlopig, want het besluit over het MFK valt op zijn vroegst eind 2026.", Source = "EC-voorstel COM(2025) 565 van 16 juli 2025; 2027-niveau 158 plus 32 uit het Nationaal Strategisch Plan; prijspeil 2027 naar 2025 gedeeld door 1,05 (aanname)";
-		parameter<Eur_Ha_jaarlijks> GLB_Eco_basisjaar                := 98[Eur_Ha_jaarlijks]  , Descr = "Verwachte ontvangst uit de eco-regeling per ha in het basisjaar, prijspeil 2025: de tarieven brons, zilver en goud gewogen met de deelname van gangbare melkveebedrijven. Bruto, dus zonder de kosten van de eco-activiteiten, en voor akkerbouw en melkvee gelijk om beide sectoren op dezelfde voet te houden.", Source = "tarieven RVO 2023 tot 2026 (KWIN Veehouderij blz. 110), deelname BIN 2023 (WUR-factsheet: goud 19, zilver 58, brons 13 procent), gedeeld door CPI 1,063";
+		parameter<Eur_Ha_jaarlijks> GLB_Hectaresteun_basisjaar       := 265[Eur_Ha_jaarlijks] , Descr = "Hectaresteun per ha subsidiabel areaal in het basisjaar 2023, prijspeil 2025: basisinkomenssteun plus de extra betaling voor de eerste 40 ha, omgerekend naar een gemiddeld gangbaar melkveebedrijf van 62 ha, en met de CPI van 2023 naar 2025.", Source = "RVO definitieve tarieven 2023 (213,28 plus 54,53 maal 40 gedeeld door 62), bedrijfsgrootte WUR-factsheet BIN 2023, maal CPI 1,067 (CBS 83131NED, 2025 ten opzichte van 2023)";
+		parameter<Eur_Ha_jaarlijks> GLB_Hectaresteun_2028            := 138[Eur_Ha_jaarlijks] , Descr = "Hectaresteun per ha in 2028, het eerste jaar van het nieuwe meerjarig financieel kader, prijspeil 2025: 0,76 maal het niveau van 2027. Volgens LTO krijgt Nederland in het EC-voorstel nominaal 24 procent minder GLB-budget, met de sectorale interventies die voortaan uit hetzelfde bedrag komen; zonder die post is het nominaal circa 8 procent, na zeven jaar inflatie van 2 procent een factor van circa 0,8. Voorlopig, want het besluit over het MFK valt op zijn vroegst eind 2026.", Source = "EC-voorstel COM(2025) 565 van 16 juli 2025; LTO Nederland, position paper GLB (727 mln per jaar tegen circa 790 mln plus 165 tot 170 mln sectorale interventies); WUR 2025, edepot.wur.nl/704534 (5,08 mld voor 2028-2034); 2027-niveau 158 plus 32 uit het Nationaal Strategisch Plan; prijspeil 2027 naar 2025 gedeeld door 1,05 (aanname)";
+		parameter<Eur_Ha_jaarlijks> GLB_Eco_basisjaar                := 111[Eur_Ha_jaarlijks] , Descr = "Verwachte ontvangst uit de eco-regeling per ha in het basisjaar, prijspeil 2025: de tarieven brons, zilver en goud gewogen met de deelname van gangbare melkveebedrijven. Bruto, dus zonder de kosten van de eco-activiteiten, en voor akkerbouw en melkvee gelijk om beide sectoren op dezelfde voet te houden.", Source = "tarieven RVO 2023 tot 2026 (KWIN Veehouderij blz. 110), deelname BIN 2023 (WUR-factsheet: goud 19, zilver 58, brons 13 procent), maal CPI 1,067 (CBS 83131NED, 2025 ten opzichte van 2023)";
 		parameter<Eur_Ha_jaarlijks> GLB_Eco_2028                     := 75[Eur_Ha_jaarlijks]  , Descr = "Verwachte ontvangst uit de eco-regeling per ha in 2028, prijspeil 2025: 0,76 maal 99 (104 nominaal in 2027 gedeeld door 1,05). KEUZE, want in het EC-voorstel COM(2025) 565 gaan eco-regeling en ANLb op in een gecofinancierde interventie waarvan de omvang niet vastligt. Status: voorlopig.";
+		parameter<Eur_Ha_jaarlijks> GLB_Eco_tarief_maximum           := 200[Eur_Ha_jaarlijks] , Descr = "Het hoogste bedrag dat een bedrijf per subsidiabele hectare uit de eco-regeling ontvangt, nominaal: het tarief goud tot en met 2026 en het maximum van de gemiddelde waarde per hectare vanaf 2027. Alleen gelezen in verhouding tot GLB_Eco_tarief_gemiddeld, dus zonder prijspeil.", Source = "RVO, tarieven GLB 2023 tot en met 2026 en eco-regeling 2027; Uitvoeringsregeling GLB 2023 artikel 27 (Stcrt. 2022, 29696 en Stcrt. 2026, 23091)";
+		parameter<Eur_Ha_jaarlijks> GLB_Eco_tarief_gemiddeld         := 0.19f * GLB_Eco_tarief_maximum + 0.58f * 100[Eur_Ha_jaarlijks] + 0.13f * 60[Eur_Ha_jaarlijks], Descr = "Het gemiddelde bedrag per hectare uit de eco-regeling, nominaal: de tarieven goud, zilver en brons gewogen met de deelname waar ook GLB_Eco_basisjaar op rust.", Source = "tarieven RVO 2023 tot en met 2026, deelname BIN 2023 (WUR-factsheet: goud 19, zilver 58, brons 13 procent)";
 		parameter<Eur_Ha_jaarlijks> GLB_Diensten_extensief_basisjaar := 0[Eur_Ha_jaarlijks]   , Descr = "Vergoeding voor diensten op natuurlijk beheerd grasland (gg_vee_extensief) per ha in het basisjaar. Nul, want er is geen bron voor de ANLb- en SNL-dekking op LGN 45 in het basisjaar; de 2040- en 2050-ankers per variant staan in VariantK.", Source = "ontbreekt; ankers voor wie het wil vullen: SNL N12.02 311 per ha (BIJ12 2026), ANLb extensief beweid 950 en kruidenrijk grasland 1.700 (BoerenNatuur 2026)";
 		parameter<Eur_Ha_jaarlijks> Veen_vergoeding_basisjaar        := 30[Eur_Ha_jaarlijks]  , Descr = "Veenweidevergoeding per ha grasland op veengrond in het basisjaar. Aanname zonder bron, overgenomen van de oude kolommen ANLb_veen_Bedrag maal ANLb_veen_Fractie in VariantK. Wordt pas hoger als de NbS-varianten een eigen hydrologie hebben, anders komt de vergoeding zonder de derving van de vernatting; vraag aan team Veen.", Source = "aanname; ankers RVO-regeling veenweide 2027 en 2028 (545 tot 1.355 per ha naar drooglegging) en het ANLb-budget van circa 900 per ha onder contract";
 		parameter<Eur_m3>           Mestprijs_basisjaar              := 25[Eur_m3]            , Descr = "Afzetprijs van rundveedrijfmest in het basisjaar, euro per m3, de norm voor de middellange termijn bij afzet over lange afstand.", Source = "KWIN Veehouderij 2025-2026 blz. 25; ter vergelijking BIN betaald gemiddelde 12 (2023), 17 (2024), 23 (2025) per m3";
-		parameter<Ratio>            GLB_factor_extensief             := 0.806[Ratio]          , Descr = "Aandeel van het areaal gg_vee_extensief dat GLB-hectaresteun en eco-regeling ontvangt: het deel met BRP-code 331 (grasland natuurlijk met landbouwactiviteiten) of 1926 (agrarisch
-				natuurmengsel), want 332 (hoofdfunctie natuur) komt volgens de RVO-gewascodelijst niet in aanmerking en cellen zonder BRP-perceel zijn niet als subsidiabel areaal opgegeven. Bevestiging van
-				die lezing bij RVO staat open in #780.", Source = "eigen basisjaarkaart, BRP 2025 op LGN 2025 (#780)";
+		parameter<Ratio>            GLB_factor_extensief             := 0.868[Ratio]          , Descr = "Aandeel van het areaal gg_vee_extensief dat GLB-hectaresteun en eco-regeling ontvangt: het deel met BRP-code 331 (grasland natuurlijk met landbouwactiviteiten) of 1926 (agrarisch
+				natuurmengsel), want 332 (hoofdfunctie natuur) komt niet in aanmerking, en een perceel dat zijn klasse uit LGN krijgt heeft een andere gewascode.", Source = "RVO, gewascodes 331, 332 en 1926; eigen basisjaarkaart, percelen uit de BRP 2025 met LGN 2025 voor een gewascode zonder klasse (#780)";
 	}
 
 	container per_LandbouwKlasse
@@ -485,7 +487,7 @@ container Landbouw : using = "Classifications/Actor"
 			}
 
 			container Overigen
-			: Descr = "De herkomstrij voor een cel die in de herkomstkaart geen landbouwklasse draagt: buiten de landbouw, en landbouw zonder BRP- of LGN-klasse. De allocatie raakt die cellen sinds #605 bijna niet
+			: Descr = "De herkomstrij voor een cel die in de herkomstkaart geen landbouwklasse draagt: buiten de landbouw, dus ook grond zonder perceel in de BRP, en een perceel waarvoor de BRP noch LGN een klasse geeft. De allocatie raakt die cellen sinds #605 bijna niet
 						meer aan (Iter_Landbouw_T/Allocatie_Prep/MagLandbouwWorden). Alle bedragen nul en alle labels eigen, dus de omschakeling betaalt de volledige inrichting van de bestemming; bewust
 						conservatief. Hoort niet in Classifications/Actor/LandbouwKlasses en wordt alleen via de parameters Overigen__<klasse> hieronder gelezen."
 			{

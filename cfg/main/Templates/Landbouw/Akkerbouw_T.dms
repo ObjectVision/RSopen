@@ -13,7 +13,9 @@
 // akkerbouw draagt (Suitability_T/AkkerbouwOpVeen_toegestaan, #785).
 //
 // Bronnen:
-//   - Opbrengsten en prijzen: BIJ12-actualisatie juni 2024 (KWIN-AGV-methodiek, vijfjaarsgemiddelden 2019-2023), uien KWIN-AGV 2026
+//   - Opbrengsten en prijzen: KWIN-AGV 2026 voor aardappelen, bieten, granen en uien (de oogst van uien op klei en zand uit de
+//     meetreeks van WUR); de overige gewassen staan met hun bron in
+//     ModelParameters/Landbouw/Gewas_parameters.dms
 //   - Toegerekende kosten: KWIN-AGV 2026, saldoberekeningen, eigen mechanisatie
 //   - Opbrengstderving: Water Wijzer Landbouw (WWL_dyn) of de WUR-kansenkaarten (Exotisch)
 //   - Transitiekosten: KWIN-AGV 2026 en KWIN Veehouderij 2025-2026, opgebouwd per systeem in ModelParameters/Landbouw/Transitiekosten_src (#202)
@@ -36,7 +38,7 @@ Template Akkerbouw_T : using = "Classifications/Landbouw"
 		for_each_ne(
 			 GewassenInKlasse/name
 			,'PerGewas_T('+Quote(LandbouwKlasse_name)+', '+Quote(GewassenInKlasse/name)+')'
-		), Descr = "Voor elk gewas wordt een container PerGewas/<gewasnaam> aangemaakt met daarin YieldReduction, BrutoGeldopbrengst, Kosten, GLB en NetRevenue_ha.";
+		), Descr = "Voor elk gewas wordt een container PerGewas/<gewasnaam> aangemaakt met daarin YieldReduction, BrutoGeldopbrengst, Kosten, GLB, NetRevenue_ha en NetRevenue_ha_Maatschappelijk.";
 
 	attribute<Eur_Ha_jaarlijks> NetRevenue_ha (rdc_25m) := ='max_elem('+AsItemList('PerGewas/'+GewassenInKlasse/name+'/NetRevenue_ha')+')', Descr = "Dit representeert dat de boer binnen zijn productiesysteem het beste gewas voor die cel kiest. Alleen Rietteelt heeft twee gewassen; bij derving nul wint daar riet, doordat het afzetkanaal van riet op dakriet staat (#258).";
 	attribute<Eur_m2_jaarlijks> Net_revenues (rdc_25m) := NetRevenue_ha[Eur_m2_jaarlijks];
@@ -48,6 +50,7 @@ Template Akkerbouw_T : using = "Classifications/Landbouw"
 		attribute<Eur_m2> Conversion_costs  (rdc_25m) := = '(1f + /ModelParameters/Landbouw/ConversionCostPremium_'+/ModelParameters/Landbouw/Boervariant_name+') * Conversion_costs0', Descr = "Conversiekosten afhankelijk van huidig landgebruik en boervariant-premie.";
 		attribute<Eur_m2_jaarlijks> Net_revenues (rdc_25m) := ../Net_revenues;
 		attribute<Eur_m2_jaarlijks> Net_revenues_Boer (rdc_25m) := Net_revenues - CO2_Kosten_ha[Eur_m2_jaarlijks], Descr = "Het saldo waarmee de boer kiest, in de geschiktheid en in de allocatie (Iter_Landbouw_T): Net_revenues min de CO2-kosten als de variant die aan hem doorberekent (Suitability_T/CO2_Kosten_ha, #510).";
+		attribute<Eur_m2_jaarlijks> Net_revenues_Maatschappelijk (rdc_25m) := ='max_elem('+AsItemList('PerGewas/'+GewassenInKlasse/name+'/NetRevenue_ha_Maatschappelijk')+')[Eur_m2_jaarlijks]', Descr = "Het saldo voor de maatschappij, waar NPV op rekent: zonder de GLB (#794). Het hoogste over de gewassen van de klasse is ook het gewas dat de boer kiest, zolang die gewassen dezelfde GLB krijgen, zoals riet en lisdodde.";
 	}
 
 	// Kapitalisatie, twee perspectieven: boer (voor suitability) en maatschappelijk (voor NPV-indicator).
@@ -55,11 +58,11 @@ Template Akkerbouw_T : using = "Classifications/Landbouw"
 	container          KapitalisatieMaatschappelijk  := /Templates/Verdiscontering_T(Zichtjaar_name);
 
 	attribute<Eur_m2>  Totaal_NonAugmented (rdc_25m) := Economic_performance/Net_revenues_Boer * Kapitalisatie/factor - Economic_performance/Conversion_costs, Descr = "Contante waarde van het saldo per hectare over de afschrijvingsperiode tegen de rentevoet van de boervariant, min de transitiekosten. Als de variant de CO2-kosten aan de boer doorberekent, gaan die er per jaar af (Economic_performance/Net_revenues_Boer, #510). Het saldo is een saldo op de kostenvoet eigen mechanisatie: het bevat geen arbeid, geen machines, geen gebouwen, geen bewaring (aardappelbewaarplaats 1.100 tot 2.000 per ha volgens de NAV) en geen rente over omlopend kapitaal. De gekapitaliseerde waarde is dus een bovengrens voor de betalingsbereidheid voor grond en geen winst. Voor bollen, boomkwekerij en fruit liggen de niet-toegerekende kosten (losse arbeid) per ha veel hoger dan voor akkerbouw en melkvee, dus de vergelijking op saldo zet die drie te gunstig; zie ook de Descr van Totaal_NonAugmented in Dairy_T.";
-	attribute<Eur_m2>  NPV                 (rdc_25m) := Economic_performance/Net_revenues * KapitalisatieMaatschappelijk/PeriodeFactor, Descr = "De contante waarde in het basisjaar van het saldo over de jaren sinds het vorige zichtjaar, op de MKBA-discontovoeten (#510, #651). Zonder de CO2-kosten van de boer en zonder de transitiekosten: die hangen van de klasse in het vorige zichtjaar af en gaan er in Templates/Indicatoren_T/Export.dms af (Impl/Zichtjaren/<zichtjaar>/Transitiekosten, #794).";
+	attribute<Eur_m2>  NPV                 (rdc_25m) := Economic_performance/Net_revenues_Maatschappelijk * KapitalisatieMaatschappelijk/PeriodeFactor * /ModelParameters/Landbouw/Prijspeil/Factor_Landbouw, Descr = "De contante waarde in het basisjaar van het saldo zonder subsidies over de jaren sinds het vorige zichtjaar, op de MKBA-discontovoeten en het prijspeil van Model_StartYear (#510, #651). Zonder subsidies, want die zijn voor de maatschappij een overdracht en geen opbrengst (#794). Ook zonder de CO2-kosten van de boer en zonder de transitiekosten: die hangen van de klasse in het vorige zichtjaar af en gaan er in Templates/Indicatoren_T/Export.dms af (Impl/Zichtjaren/<zichtjaar>/Transitiekosten, #794).";
 	attribute<Eur_m2>  Totaal              (rdc_25m) := Totaal_NonAugmented;
 
 	attribute<Float32> Suitability         (rdc_25m) := Totaal;
-	attribute<Eur_m2_jaarlijks> NetRevenue (rdc_25m) := Economic_performance/Net_revenues;
+	attribute<Eur_m2_jaarlijks> NetRevenue (rdc_25m) := Economic_performance/Net_revenues * /ModelParameters/Landbouw/Prijspeil/Factor_Landbouw, Descr = "Het saldo per jaar voor de indicatoren, op het prijspeil van Model_StartYear; de geschiktheid leest Economic_performance/Net_revenues_Boer op het prijspeil van de landbouwbedragen (ModelParameters/Landbouw/Prijspeil).";
 
 
 	Template PerGewas_T : using = "Classifications/Landbouw"
@@ -81,8 +84,9 @@ Template Akkerbouw_T : using = "Classifications/Landbouw"
 		attribute<Eur_Ha_jaarlijks> Kosten (rdc_25m) := ParametersGewas/Toegerekend[Bodemtak_rel]
 		                                                + (/ModelParameters/Landbouw/Kostenvoet_InclusiefLoonwerk ? ParametersGewas/Loonwerk[Bodemtak_rel] : 0[Eur_Ha_jaarlijks])
 		, Descr = "Toegerekende kosten per ha bij eigen mechanisatie (KWIN-AGV), per bodemtak; het loonwerk komt er alleen bij als Kostenvoet_InclusiefLoonwerk aan staat, en die staat uit. De kolom is half gevuld: riet, lisdodde, bieten, granen op klei en uien dragen een bedrag, de overige gewassen nul omdat de KWIN-regel daar niet is gelezen. Zie ModelParameters/Landbouw/Kostenvoet_InclusiefLoonwerk.";
-		attribute<Eur_Ha_jaarlijks> GLB (rdc_25m) := const((TotaalSubsidie + ParametersGewas/GLB_EcoActiviteit) * float32(ParametersGewas/GLB_subsidiabel), rdc_25m), Descr = "Hectaresteun plus eco-regeling per ha uit Suitability_T, plus de gewasgebonden GLB-post van het gewas zelf, op de hele hectare, voor elk subsidiabel gewas. TotaalSubsidie is per definitie gewasneutraal en gelijk aan wat Dairy_T op productiegrasland rekent; GLB_EcoActiviteit is nul bij elk gewas behalve riet en lisdodde, die de eco-activiteit natte teelt van 1.005 euro per ha ontvangen (RVO 2025). Die post staat aan of uit met EcoActiviteitNatteTeeltActief in ModelParameters/Landbouw/per_Gewas/Rietteelt; zie #258.";
+		attribute<Eur_Ha_jaarlijks> GLB (rdc_25m) := const((TotaalSubsidie + GLB_Eco * ParametersGewas/GLB_EcoActiviteit) * float32(ParametersGewas/GLB_subsidiabel), rdc_25m), Descr = "Hectaresteun plus eco-regeling per ha uit Suitability_T, op de hele hectare, voor elk subsidiabel gewas. TotaalSubsidie is per definitie gewasneutraal en gelijk aan wat Dairy_T op productiegrasland rekent. GLB_EcoActiviteit is een opslag op het deel van de eco-regeling en nul bij elk gewas behalve riet en lisdodde, die met de eco-activiteit natte teelt het maximum van de regeling ontvangen in plaats van het gemiddelde. De opslag staat aan of uit met EcoActiviteitNatteTeeltActief in ModelParameters/Landbouw/per_Gewas/Rietteelt; zie #258.";
 		attribute<Bool>         Toegestaan     (rdc_25m) := HeeftBodem && AkkerbouwOpVeen_toegestaan, Descr = "Een bodemcode, en op V_W alleen waar het basisjaar al akkerbouw draagt; zie Suitability_T/AkkerbouwOpVeen_toegestaan.";
 		attribute<Eur_Ha_jaarlijks> NetRevenue_ha (rdc_25m) := Toegestaan ? BrutoGeldopbrengst - Kosten + GLB : 0[Eur_Ha_jaarlijks], Descr = "Saldo per ha per jaar op de kostenvoet eigen mechanisatie; nul op cellen zonder bodemcode en op veenweide zonder akkerbouw in het basisjaar.";
+		attribute<Eur_Ha_jaarlijks> NetRevenue_ha_Maatschappelijk (rdc_25m) := Toegestaan ? BrutoGeldopbrengst - Kosten : 0[Eur_Ha_jaarlijks], Descr = "NetRevenue_ha zonder de GLB; zie Economic_performance/Net_revenues_Maatschappelijk.";
 	}
 }
