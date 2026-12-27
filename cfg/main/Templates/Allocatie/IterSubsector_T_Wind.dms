@@ -84,8 +84,7 @@ Template IterSubsector_T_Wind
 				parameter<Float64>   AfstandNieuweRij      := ='ModelParameters/Wind/AandeelRijafstandNieuweRij * ModelParameters/Wind/AantalKeerRotordiameterTussenRijen[Float64] * Context/WindTurbineType/RotorDiameter[Float64]', Descr = "Vanaf hoe ver in de windrichting een turbine in een volgende rij staat en niet in dezelfde, in meters.";
 				parameter<Float64>   Breedte               := ='ModelParameters/Wind/AantalKeerRotordiameterBinnenRij[Float64] * Context/WindTurbineType/RotorDiameter[Float64]', Descr = "Hoe ver een turbine langs de rij naar elke kant bij dezelfde reeks hoort, in meters: de afstand tussen twee nieuwe turbines in een rij.";
 
-				parameter<String>    Patroon_name          := =ModelParameters/Wind/Windpotentie_StempelAan ? 'Results/BesteStempel_name' : 'StempelProcedure/Stempel/name[Results/StempelVanIteratie]', Descr = "Het plaatsingspatroon van deze iteratie.";
-				attribute<Bool>      IsPlekVanPatroon (CompactedAdminDomain) := ='Beschikbaar_ZonderRijen && collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, StempelProcedure/Stempels/'+Patroon_name+'/windmolen_grid/locaties_toegestanerijen/per_AdminDomain)', Descr = "Zou het patroon van deze iteratie hier een turbine kunnen zetten als de rijen niet telden?";
+				attribute<Bool>      IsPlekVanPatroon (CompactedAdminDomain) := Beschikbaar_ZonderRijen && any(StempelProcedure/Plek/Stempel_rel == Results/GekozenStempel, StempelProcedure/Plek/CompactedAdminDomain_rel), Descr = "Zou het patroon van deze iteratie hier een turbine kunnen zetten als de rijen niet telden?";
 
 				unit<uint8> Hoek : NrOfRows = 4
 				, Descr = "De hoeken van de strook, als richting vanaf de turbine."
@@ -131,19 +130,14 @@ Template IterSubsector_T_Wind
 		
 		container Results
 		{
-			parameter<String> ArgMax_str                           := 'ArgMax('+asList('StempelProcedure/Stempels/'+StempelProcedure/Stempel/name+'/windmolen_grid/locaties_toegestanerijen/AantalLocaties',',')+')[StempelProcedure/Stempel]', Descr = "Welke stempel heeft de meeste locaties toegewezen gekregen?";
-			parameter<StempelProcedure/Stempel> ArgMax := =ArgMax_str;
-			parameter<String> BesteStempel_name                    := StempelProcedure/Stempel/name[ArgMax], Descr = "Wat is de naam van de stempel met de meeste toegewezen locaties?";
-			
+			attribute<UInt32>                   AantalLocaties (StempelProcedure/Stempel) := sum(UInt32(Beschikbaar_ZonderRijen[StempelProcedure/Plek/CompactedAdminDomain_rel] && AllocRegio/HeeftClaimVoorTurbine[AllocRegio/per_CompactedAdminDomain[StempelProcedure/Plek/CompactedAdminDomain_rel]]), StempelProcedure/Plek/Stempel_rel), Descr = "Hoeveel plekken van elk patroon zijn er in deze iteratie vrij in de regio's waar nog een turbine bij mag? De regel voor rijen achter elkaar telt nog niet mee, want die toets heeft de keuze van het patroon al nodig.";
+			parameter<StempelProcedure/Stempel> BesteStempel       := max_index(AantalLocaties), Descr = "Het patroon met de meeste vrije plekken in AantalLocaties.";
 			parameter<StempelProcedure/Stempel> StempelVanIteratie := mod(UInt32(Context/ThisIter/id) - (IsOpschalingsiteratie ? 0 : UInt32(/ModelParameters/Wind/NrOfIters_Opschaling)), #StempelProcedure/Stempel)[StempelProcedure/Stempel], Descr = "Het patroon met het nummer van deze iteratie; na de opschalingsiteraties begint de telling opnieuw, zodat alle plekken dezelfde patronen krijgen als zonder die iteraties.";
 			
-			parameter<String> PotentieleStateNaAllocatie_dynamisch := 'StempelProcedure/Stempels/'+Results/BesteStempel_name+'/windmolen_grid/locaties_toegestanerijen/IsBeschikbaar[float32] * Context/WindTurbineType/MW_per_turbine', Descr = "Wat is de potentiele state na allocatie, als er met dynamische stempels gewerkt wordt?";
-			parameter<String> PotentieleStateNaAllocatie_statisch  := 'StempelProcedure/Stempels/'+StempelProcedure/Stempel/name[StempelVanIteratie]+'/windmolen_grid/locaties_toegestanerijen/IsBeschikbaar[float32] * Context/WindTurbineType/MW_per_turbine', Descr = "Wat is de potentiele state na allocatie, als er met statische stempels gewerkt wordt?";
-			parameter<String> PotentieleStateNaAllocatieExpr       := =ModelParameters/Wind/Windpotentie_StempelAan ? 'PotentieleStateNaAllocatie_dynamisch' : 'PotentieleStateNaAllocatie_statisch', Descr = "Welke van de twee methoden wordt gebruikt om de potentiele state na allocatie te bepalen.";
+			parameter<StempelProcedure/Stempel> GekozenStempel     := =ModelParameters/Wind/Windpotentie_StempelAan ? 'BesteStempel' : 'StempelVanIteratie', Descr = "Het patroon van deze iteratie.";
 		}
 		
-		attribute<MW>      PotentieleStateNaAllocatie_AdminDomain (AdminDomain) := =Results/PotentieleStateNaAllocatieExpr;
-		attribute<MW>      PotentieleStateNaAllocatie (CompactedAdminDomain) := collect_by_cond(CompactedAdminDomain, AdminDomain/IsCompactedDomain, PotentieleStateNaAllocatie_AdminDomain), Descr = "Wat is de potentiele state na allocatie in MW per CompactedAdminDomain.";
+		attribute<MW>      PotentieleStateNaAllocatie          := (Beschikbaar && Restricties_Dynamisch/Tussenruimte_rijen/IsPlekVanPatroon)[float32] * Context/WindTurbineType/MW_per_turbine, Descr = "Wat is de potentiele state na allocatie in MW: het vermogen van een nieuwe turbine op elke beschikbare plek van het patroon van deze iteratie.";
 		
 		attribute<Float32> Geschiktheid_Desaggr                := = 'ThisVariantData/Suitability/'+Context/ThisZichtjaar/name+'/'+Subsector_pathname, Descr = "De geschiktheid voor deze subsector in dit zichtjaar, op CompactedAllocDomain niveau.";
 		attribute<Float32> Geschiktheid_Cleaned                := PotentieleStateNaAllocatie > 0[MW] ? Geschiktheid_Desaggr : null_f, Descr = "Als de geschiktheid 0 is, willen we dit undefined hebben.";
@@ -181,6 +175,8 @@ Template IterSubsector_T_Wind
 		parameter<Float32> Aandeel_Landelijk     := = lowercase(/ModelParameters/StudyArea) == lowercase('Nederland') ? 'Aandeel_Studiegebied' : 'Aandeel_LandelijkeMeting', Descr = "Het deel van hun restclaim dat de regio's onder hun claim landelijk inleveren voor het overschot: in een landelijke run uit de regio's zelf, anders uit de landelijke meting.";
 		attribute<Float32> Korting_Landelijk     := max_elem(RestClaim_Start, 0f) * min_elem(Aandeel_Landelijk, 1f), Descr = "Wat een regio onder haar claim landelijk inlevert voor het overschot: een vast deel van haar restclaim aan het begin van de allocatie, dat in elke iteratie en sequentie van de eigen restclaim afgaat.";
 		attribute<Float32> RestClaim             := RestClaim_Eigen > 0f ? max_elem(RestClaim_Eigen - Korting_Landelijk, 0f) : RestClaim_Eigen, Descr = "Hier de restclaim C_jr bepaald: de eigen restclaim min de vaste korting, zodat het overschot van de regio's boven hun claim in heel Nederland afgaat, naar rato van de restclaim van de regio's eronder aan het begin van de allocatie. Er gaan geen turbines weg, maar de regio's onder hun claim krijgen minder bij, zodat wind landelijk op de claim uit VariantK uitkomt.";
+
+		attribute<Bool>    HeeftClaimVoorTurbine := RestClaim >= Context/WindTurbineType/MW_per_turbine[Float32], Descr = "Is de restclaim groot genoeg voor nog een hele turbine? De zaaglijn zet er nooit een neer die boven de claim uitkomt.";
 
 		attribute<Ha>      Beschikbaar           := sum_uint32(CompactedAdminDomain/Beschikbaar, Per_CompactedAdminDomain)[float32] * AdminDomain/NrHaPerCell, Descr = "Aggregatie van beschikbaarheid in AdminDomain middels R_ir uitgedrukt in hectare.";
 		attribute<Bool>    GeenRuimteOfRestclaim := Beschikbaar == 0[ha] || RestClaim <= 0[float32], Descr = "Is geen ruimte in deze regio, of er geen of een negatieve restclaim?";
